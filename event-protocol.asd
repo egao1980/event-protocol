@@ -1,5 +1,5 @@
 (defsystem "event-protocol"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "egao1980"
   :license "MIT"
