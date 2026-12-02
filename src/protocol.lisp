@@ -62,9 +62,11 @@ process.")
   (:method ((backend event-backend) loop function &key)
     (defer backend loop function)))
 
-(defgeneric sleep* (backend loop seconds &key)
-  (:documentation "Schedule a timer; returns an EVENT-HANDLE.
-Facade layers may wrap this as a promise."))
+(defgeneric sleep* (backend loop seconds &key &allow-other-keys)
+  (:documentation "Schedule a timer that calls :CALLBACK (no arguments) after
+SECONDS; returns an EVENT-HANDLE. Facade layers may wrap this as a promise.
+&ALLOW-OTHER-KEYS: callers pass :CALLBACK, which every backend method takes,
+without a style warning (#30); a method with a bare &KEY stays congruent."))
 
 (defgeneric cancel (backend handle)
   (:documentation "Cancel HANDLE if still pending.")
