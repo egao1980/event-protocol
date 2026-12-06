@@ -3,17 +3,34 @@
 ;;; Thin Blackbird wrappers over callback + cancel. Protocol core stays
 ;;; callback-only; this secondary system is the App DX layer.
 
-(defvar *promise-handles* (make-hash-table :test 'eq)
-  "Pending promise → (backend . event-handle) for CANCEL-PROMISE.")
+(defclass event-promise (blackbird:promise)
+  ((cancel-entry :initform nil :accessor %cancel-entry
+                 :documentation "(backend . event-handle) while pending."))
+  (:documentation "Promise from DEFER-PROMISE / SLEEP-PROMISE. It carries its
+own event-handle for CANCEL-PROMISE: no shared table, so loops on many
+threads use promises at once (#34)."))
 
 (defun %remember-handle (promise backend handle)
   (when handle
-    (setf (gethash promise *promise-handles*) (cons backend handle)))
+    (setf (%cancel-entry promise) (cons backend handle)))
   promise)
 
 (defun %forget-handle (promise)
-  (prog1 (gethash promise *promise-handles*)
-    (remhash promise *promise-handles*)))
+  "Take PROMISE's (backend . handle) entry, or NIL."
+  (when (typep promise 'event-promise)
+    (shiftf (%cancel-entry promise) nil)))
+
+(defun %event-promise (start)
+  "An EVENT-PROMISE settled by START, called with (resolve reject) like
+   BLACKBIRD:WITH-PROMISE: an error START signals rejects the promise."
+  (let* ((promise (make-instance 'event-promise))
+         (resolve (lambda (&rest vs) (apply #'blackbird-base:finish promise vs)))
+         (reject (lambda (c) (blackbird:signal-error promise c))))
+    (if blackbird:*debug-on-error*
+        (funcall start resolve reject)
+        (handler-case (funcall start resolve reject)
+          (error (e) (funcall reject e))))
+    promise))
 
 (defun %require-backend (backend)
   (or backend
@@ -131,13 +148,15 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
         promise
         handle)
     (setf promise
-          (blackbird:with-promise (resolve reject)
-            (setf handle
-                  (defer backend loop
-                         (lambda ()
-                           (%forget-handle promise)
-                           (handler-case (resolve (funcall fn))
-                             (error (e) (reject e))))))))
+          (%event-promise
+           (lambda (resolve reject)
+             (setf handle
+                   (defer backend loop
+                          (lambda ()
+                            (%forget-handle promise)
+                            (handler-case
+                                (apply resolve (multiple-value-list (funcall fn)))
+                              (error (e) (funcall reject e)))))))))
     (%remember-handle promise backend handle)
     promise))
 
@@ -147,12 +166,14 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
         promise
         handle)
     (setf promise
-          (blackbird:with-promise (resolve reject)
-            (setf handle
-                  (sleep* backend loop seconds
-                          :callback (lambda ()
-                                      (%forget-handle promise)
-                                      (resolve))))))
+          (%event-promise
+           (lambda (resolve reject)
+             (declare (ignore reject))
+             (setf handle
+                   (sleep* backend loop seconds
+                           :callback (lambda ()
+                                       (%forget-handle promise)
+                                       (funcall resolve)))))))
     (%remember-handle promise backend handle)
     promise))
 
