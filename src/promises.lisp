@@ -5,7 +5,8 @@
 
 (defclass event-promise (blackbird:promise)
   ((cancel-entry :initform nil :accessor %cancel-entry
-                 :documentation "(backend . event-handle) while pending."))
+                 :documentation "While pending: (backend . event-handle) to
+cancel, or a function of the cancel reason (a task-group child)."))
   (:documentation "Promise from DEFER-PROMISE / SLEEP-PROMISE. It carries its
 own event-handle for CANCEL-PROMISE: no shared table, so loops on many
 threads use promises at once (#34)."))
@@ -60,7 +61,7 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
        (blackbird:attach-errback promise (lambda (c) (funcall reject c)))
        (blackbird:attach promise (lambda (&rest values) (apply resolve values)))))))
 
-(defun await (promise &key timeout)
+(defun await (promise &key timeout token)
   "Drive the bound loop (*EVENT-BACKEND* / *EVENT-LOOP*) until PROMISE settles;
    return its value(s), or re-signal the condition it was rejected with.
 
@@ -70,6 +71,8 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
    (idle pooled connections, timers) does not hold AWAIT. A promise that is
    already settled returns without running the loop.
    TIMEOUT (seconds) signals AWAIT-TIMEOUT when PROMISE has not settled by then.
+   TOKEN (a CANCEL-TOKEN) signals its reason once it is canceled; PROMISE is
+   left as it is (pass the token to the work too).
    Call it from outside the loop, not from one of its callbacks."
   (check-type promise (or function blackbird:promise))
   (multiple-value-bind (eb el) (%event-context)
@@ -77,11 +80,14 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
           (err nil)
           (done nil)
           (running nil)
-          (timer nil))
+          (timer nil)
+          (registration nil))
       (flet ((settle ()
                (setf done t)
                (when timer
                  (ignore-errors (cancel eb timer)))
+               (when registration
+                 (remove-on-cancel token (shiftf registration nil)))
                ;; A stop before RUN would end the loop's next run instead.
                (when running
                  (stop eb el))))
@@ -94,6 +100,12 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
                    (unless done
                      (setf err c)
                      (settle))))
+        (when (and token (not done))
+          (setf registration
+                (on-cancel token (lambda (reason)
+                                   (unless done
+                                     (setf err reason)
+                                     (settle))))))
         (when (and timeout (not done))
           (setf timer
                 (sleep* eb el timeout
@@ -141,8 +153,26 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
                   (values-list result)))))
       (close-event-loop backend loop))))
 
-(defun defer-promise (loop fn &key (backend *event-backend*))
-  "DEFER FN; resolve its value, reject on error. Stores the handle for cancel."
+(defun link-cancel-token (promise token)
+  "Cancel PROMISE (CANCEL-PROMISE, with the token's reason) when TOKEN is
+   canceled; the link goes away once PROMISE settles. TOKEN NIL does
+   nothing. Returns PROMISE."
+  (check-type promise blackbird:promise)
+  (when token
+    (check-type token cancel-token)
+    (let ((registration (on-cancel token (lambda (reason)
+                                           (cancel-promise promise reason)))))
+      (when registration
+        (flet ((unlink (&rest ignore)
+                 (declare (ignore ignore))
+                 (remove-on-cancel token registration)))
+          (blackbird:attach-errback promise #'unlink)
+          (blackbird:attach promise #'unlink)))))
+  promise)
+
+(defun defer-promise (loop fn &key (backend *event-backend*) token)
+  "DEFER FN; resolve its value, reject on error. Stores the handle for cancel.
+   TOKEN (a CANCEL-TOKEN) cancels it."
   (check-type fn function)
   (let ((backend (%require-backend backend))
         promise
@@ -158,10 +188,11 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
                                 (apply resolve (multiple-value-list (funcall fn)))
                               (error (e) (funcall reject e)))))))))
     (%remember-handle promise backend handle)
-    promise))
+    (link-cancel-token promise token)))
 
-(defun sleep-promise (loop seconds &key (backend *event-backend*))
-  "SLEEP* as a Blackbird promise. Stores the handle for cancel."
+(defun sleep-promise (loop seconds &key (backend *event-backend*) token)
+  "SLEEP* as a Blackbird promise. Stores the handle for cancel.
+   TOKEN (a CANCEL-TOKEN) cancels it."
   (let ((backend (%require-backend backend))
         promise
         handle)
@@ -175,31 +206,38 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
                                        (%forget-handle promise)
                                        (funcall resolve)))))))
     (%remember-handle promise backend handle)
-    promise))
+    (link-cancel-token promise token)))
 
-(defun submit-promise (loop thunk &key (backend *event-backend*) executor)
+(defun submit-promise (loop thunk &key (backend *event-backend*) executor token)
   "SUBMIT THUNK; resolve the value, reject on error.
-   :EXECUTOR is the hop-off runner (function of one thunk), same as SUBMIT."
+   :EXECUTOR is the hop-off runner (function of one thunk), same as SUBMIT.
+   TOKEN (a CANCEL-TOKEN) rejects the promise; THUNK itself runs on."
   (check-type thunk function)
   (let ((backend (%require-backend backend)))
-    (blackbird:with-promise (resolve reject)
-      (submit backend loop thunk
-              :callback (lambda (value) (resolve value))
-              :error-callback (lambda (e) (reject e))
-              :executor executor))))
+    (link-cancel-token
+     (blackbird:with-promise (resolve reject)
+       (submit backend loop thunk
+               :callback (lambda (value) (resolve value))
+               :error-callback (lambda (e) (reject e))
+               :executor executor))
+     token)))
 
-(defun cancel-promise (promise)
-  "Cancel the stored event-handle if still pending; reject if still outstanding."
+(defun cancel-promise (promise &optional reason)
+  "Cancel the stored event-handle if still pending; reject with REASON (a
+   condition, default an EVENT-CANCELED) if still outstanding."
   (check-type promise blackbird:promise)
-  (let ((entry (%forget-handle promise)))
-    (when entry
-      (let ((backend (car entry))
-            (handle (cdr entry)))
-        (when (and backend handle
-                   (not (event-handle-canceled-p handle)))
-          (cancel backend handle)))))
-  (unless (blackbird:promise-finished-p promise)
-    (blackbird:signal-error
-     promise
-     (make-condition 'event-canceled :message "promise canceled")))
+  (let ((reason (or reason (make-condition 'event-canceled :message "promise canceled")))
+        (entry (%forget-handle promise)))
+    (typecase entry
+      (function (funcall entry reason))
+      (cons
+       (let ((backend (car entry))
+             (handle (cdr entry)))
+         (when (and backend handle
+                    (not (event-handle-canceled-p handle)))
+           (cancel backend handle)))))
+    ;; A promise that took another promise's result forwards to it.
+    (let ((target (blackbird-base:lookup-forwarded-promise promise)))
+      (unless (blackbird:promise-finished-p target)
+        (blackbird:signal-error target reason))))
   promise)

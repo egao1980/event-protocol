@@ -1,5 +1,5 @@
 (defpackage #:event-protocol/conformance
-  (:use #:cl #:rove #:event-protocol)
+  (:use #:cl #:rove #:event-protocol #:event-protocol/promises)
   (:shadowing-import-from #:event-protocol #:run)
   (:export #:*test-backend-maker*
            #:with-test-loop

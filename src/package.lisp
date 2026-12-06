@@ -30,6 +30,18 @@
    #:wake
    #:wake-call
    #:submit
+   ;; cancel tokens
+   #:cancel-token
+   #:cancel-token-p
+   #:make-cancel-token
+   #:cancel-token-canceled-p
+   #:cancel-token-reason
+   #:request-cancel
+   #:on-cancel
+   #:remove-on-cancel
+   #:check-cancel
+   #:cancel-after
+   #:close-cancel-token
    ;; conditions
    #:event-error
    #:event-error-backend
@@ -38,6 +50,8 @@
    #:event-error-message
    #:event-loop-error
    #:event-canceled
+   #:event-timeout
+   #:event-timeout-seconds
    #:event-io-error
    #:unsupported-operation))
 

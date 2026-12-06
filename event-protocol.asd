@@ -1,5 +1,5 @@
 (defsystem "event-protocol"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "egao1980"
   :license "MIT"
@@ -9,7 +9,8 @@
   :pathname "src"
   :components ((:file "package")
                (:file "conditions")
-               (:file "protocol"))
+               (:file "protocol")
+               (:file "cancel-token"))
   :in-order-to ((test-op (test-op "event-protocol/tests" "event-protocol/promises/tests")))
   :properties
   (:cl-repo (:provides ("event-protocol" "event-protocol/conformance"
@@ -20,7 +21,8 @@
   :pathname "tests"
   :serial t
   :components ((:file "package")
-               (:file "protocol-test"))
+               (:file "protocol-test")
+               (:file "cancel-token-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
@@ -28,7 +30,7 @@
 ;;; Shared Rove suite — backends set *TEST-BACKEND-MAKER* and call (rove:run this).
 (defsystem "event-protocol/conformance"
   :description "Backend-agnostic event-protocol conformance suite (Rove)"
-  :depends-on ("event-protocol" "rove")
+  :depends-on ("event-protocol" "event-protocol/promises" "rove")
   :pathname "tests/conformance"
   :serial t
   :components ((:file "package")
@@ -37,7 +39,10 @@
                (:file "asyncio-io")
                (:file "wake-thread")
                (:file "submit")
-               (:file "libuv-loop")))
+               (:file "libuv-loop")
+               (:file "task-group")
+               (:static-file "gold/task-group-gold.sexp")
+               (:static-file "gold/gen_task_group_gold.py")))
   ;; Backends set *test-backend-maker* then (rove:run (asdf:find-system "event-protocol/conformance")).
 
 ;;; Promise facade — Blackbird stays out of the core system.
@@ -47,7 +52,8 @@
   :serial t
   :pathname "src"
   :components ((:file "promises-package")
-               (:file "promises"))
+               (:file "promises")
+               (:file "task-group"))
   :in-order-to ((test-op (test-op "event-protocol/promises/tests"))))
 
 (defsystem "event-protocol/promises/tests"
@@ -59,7 +65,8 @@
                (:file "await-promise-test")
                (:file "await-edge-test")
                (:file "threads-test")
-               (:file "retention-test"))
+               (:file "retention-test")
+               (:file "task-group-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

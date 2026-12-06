@@ -19,9 +19,9 @@
           (nconc (null-loop-queue loop) (list (cons h function))))
     h))
 
-(defmethod sleep* ((backend null-backend) (loop null-loop) seconds &key)
+(defmethod sleep* ((backend null-backend) (loop null-loop) seconds &key callback)
   (declare (ignore seconds))
-  (defer backend loop (lambda ())))
+  (defer backend loop (or callback (lambda ()))))
 
 (defmethod run ((backend null-backend) (loop null-loop) &key (stop-when-idle t))
   (setf (null-loop-running-p loop) t)
