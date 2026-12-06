@@ -55,13 +55,56 @@ Threads (0.4.0): each thread may drive its own loop with these promises at
 once. `defer-promise` / `sleep-promise` return an `event-promise` that holds
 its own cancel handle; there is no shared table (#34).
 
+## Cancel tokens and task groups (0.5.0)
+
+Structured concurrency (#32). Python `asyncio.TaskGroup` / `asyncio.timeout`,
+Java `StructuredTaskScope`, Node `AbortController` are the models.
+
+| Python / Node | event-protocol |
+|---------------|----------------|
+| `AbortController()` / `.abort(reason)` | `(make-cancel-token)` / `(request-cancel tok reason)` |
+| `signal.addEventListener("abort", f)` | `(on-cancel tok f)` → registration, `(remove-on-cancel tok reg)` |
+| `signal.throwIfAborted()` | `(check-cancel tok)` |
+| `AbortSignal.timeout(ms)` / `asyncio.timeout(s)` | `(make-cancel-token :timeout s)` / `(cancel-after tok s)` → `event-timeout` |
+| `AbortSignal.any([parent])` | `(make-cancel-token :parent tok)` |
+| `async with TaskGroup() as tg:` | `(with-task-group (g) …)` (sync) / `(task-group (lambda (g) …))` (promise) |
+| `tg.create_task(coro)` | `(spawn-task g (lambda (tok) …promise…))` |
+| `ExceptionGroup` | `task-group-error`, `task-group-errors` |
+
+```lisp
+(with-task-group (g :timeout 5)
+  (spawn-task g (lambda (tok) (stack-http:get-async url-1)))       ; values in spawn order
+  (spawn-task g (lambda (tok) (sleep-promise *event-loop* 1 :token tok))))
+;; first failure cancels the other children, then signals TASK-GROUP-ERROR
+```
+
+- Core (`event-protocol`, no deps): `cancel-token`, `make-cancel-token`,
+  `request-cancel`, `on-cancel`, `remove-on-cancel`, `check-cancel`,
+  `cancel-after`, `close-cancel-token`, condition `event-timeout` (an
+  `event-canceled`). Tokens are loop-confined: from another thread,
+  `(wake-call backend loop (lambda () (request-cancel tok)))`.
+- Promises: `:token` on `defer-promise`, `sleep-promise`, `submit-promise`,
+  `await`; `link-cancel-token`; `cancel-promise` takes a reason.
+- Groups: children start on the next tick, in spawn order. Each child gets
+  its own token (canceled with the group's); pass it on so canceling reaches
+  the work. The first failure cancels the rest; failures in the same tick
+  are all kept. A canceled child is no failure. `spawn-task` on a canceling
+  or done group signals `task-group-closed`. `:token` cancels the group from
+  outside (rejects with the reason); `:timeout` rejects with `event-timeout`.
+- Gold: `tests/conformance/gold/` holds `asyncio.TaskGroup` outcomes from
+  `uv run --no-project python tests/conformance/gold/gen_task_group_gold.py`;
+  the conformance suite replays each scenario on the backend under test.
+- Cancellation is cooperative: a child that ignores its token is still
+  rejected when the group cancels, but its work runs on.
+
 ## Load / test
 
 ```bash
 cl-repo test        # event-protocol/tests + event-protocol/promises/tests
 ```
 
-Conformance suite: ASDF system `event-protocol/conformance` (set
+Conformance suite: ASDF system `event-protocol/conformance` (0.5.0: needs
+`event-protocol/promises`, so Blackbird; set
 `event-protocol/conformance:*test-backend-maker*` from a backend test system).
 Provenance: [`tests/conformance/PROVENANCE.md`](tests/conformance/PROVENANCE.md).
 
