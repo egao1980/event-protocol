@@ -51,6 +51,10 @@ is canceled when the promise settles first. `run-promise` closes its loop on
 every exit, which cancels any handles still pending on it. A THUNK that
 returns a plain value gets that value back.
 
+Threads (0.4.0): each thread may drive its own loop with these promises at
+once. `defer-promise` / `sleep-promise` return an `event-promise` that holds
+its own cancel handle; there is no shared table (#34).
+
 ## Load / test
 
 ```bash
