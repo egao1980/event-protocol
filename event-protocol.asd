@@ -1,7 +1,7 @@
 (defsystem "event-protocol"
   :version "0.5.0"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ()
 
