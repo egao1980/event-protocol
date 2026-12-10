@@ -16,7 +16,8 @@ Generics + conditions + shared conformance suite. **No natives here.**
 App DX (promises) is the secondary ASDF system `event-protocol/promises`
 (package `event-protocol/promises`, nickname `stack-event-promises`):
 `defer-promise`, `sleep-promise`, `submit-promise`, `cancel-promise`, `await`,
-`gather`, `run-promise`. Blackbird lives only in that system. **Backends stay
+`gather`, `run-promise`, `make-promise`, `wait-promise`, `promise-state`.
+Blackbird and bordeaux-threads live only in that system. **Backends stay
 callback + cancel tokens.**
 
 ## Promises from synchronous code (asyncio shape)
@@ -55,6 +56,29 @@ Threads (0.4.0): each thread may drive its own loop with these promises at
 once. `defer-promise` / `sleep-promise` return an `event-promise` that holds
 its own cancel handle; there is no shared table (#34).
 
+## Promises settled from any thread (0.6.0)
+
+For code outside the loop: a worker thread, a foreign runtime (Python's
+asyncio thread), a plain thread with no loop.
+
+| Python / JS | event-protocol/promises |
+|-------------|-------------------------|
+| `fut = loop.create_future()` / `new Promise((res, rej) => …)` | `(make-promise :loop l)` → `(values promise resolve reject)` |
+| `loop.call_soon_threadsafe(fut.set_result, v)` | `(funcall resolve v)` from any thread; first call wins (→ `t`) |
+| `fut.set_exception(e)` | `(funcall reject condition)` |
+| `concurrent.futures.Future.result(timeout)` | `(wait-promise p :timeout s)` (blocks; no loop driven) → `await-timeout` |
+| `fut.add_done_callback` on cancel / `AbortSignal` | `:on-cancel (lambda (reason) …)`, `:token tok` |
+| `fut.done()` / `fut.exception()` | `(promise-state p)` → `:pending` / `:resolved` / `:rejected` |
+| `loop.call_soon_threadsafe(task.cancel)` | `(request-cancel-on-loop tok loop :backend b)` |
+
+- `resolve` / `reject` flip the state under the promise's own lock and wake
+  `wait-promise` waiters at once. Blackbird callbacks then run on `:loop`
+  (through `wake-call`), or on the settling thread when there is no loop.
+- `cancel-promise` takes the same path: waiters wake, then `:on-cancel`
+  runs once (not after a resolve).
+- `wait-promise` on any other Blackbird promise attaches through
+  `wake-call` on `:loop` when given (else on the calling thread).
+
 ## Cancel tokens and task groups (0.5.0)
 
 Structured concurrency (#32). Python `asyncio.TaskGroup` / `asyncio.timeout`,
@@ -82,7 +106,7 @@ Java `StructuredTaskScope`, Node `AbortController` are the models.
   `request-cancel`, `on-cancel`, `remove-on-cancel`, `check-cancel`,
   `cancel-after`, `close-cancel-token`, condition `event-timeout` (an
   `event-canceled`). Tokens are loop-confined: from another thread,
-  `(wake-call backend loop (lambda () (request-cancel tok)))`.
+  `(request-cancel-on-loop tok loop :backend b)` (a `wake-call`).
 - Promises: `:token` on `defer-promise`, `sleep-promise`, `submit-promise`,
   `await`; `link-cancel-token`; `cancel-promise` takes a reason.
 - Groups: children start on the next tick, in spawn order. Each child gets
