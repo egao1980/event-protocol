@@ -222,9 +222,149 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
                :executor executor))
      token)))
 
+;;; Promises settled from any thread (MAKE-PROMISE). State lives under the
+;;; promise's own lock; Blackbird delivery hops to LOOP when there is one.
+
+(defclass shared-promise (event-promise)
+  ((lock :initform (bt2:make-lock :name "event-promise") :reader %lock)
+   (cv :initform (bt2:make-condition-variable :name "event-promise") :reader %cv)
+   (state :initform :pending :accessor %state
+          :documentation ":PENDING, :RESOLVED or :REJECTED. Under LOCK.")
+   (result :initform nil :accessor %result
+           :documentation "Values list once resolved, the condition once rejected.")
+   (backend :initarg :backend :initform nil :reader %backend)
+   (loop :initarg :loop :initform nil :reader %loop
+         :documentation "Loop that runs Blackbird callbacks, or NIL (settling thread).")
+   (on-cancel :initarg :on-cancel :initform nil :accessor %on-cancel
+              :documentation "Function of the reason, taken once by CANCEL-PROMISE."))
+  (:documentation "Promise from MAKE-PROMISE: settled once, from any thread.
+WAIT-PROMISE blocks on its lock and condition variable."))
+
+(defun %deliver (promise state result)
+  (if (eq state :resolved)
+      (apply #'blackbird-base:finish promise result)
+      (blackbird:signal-error promise result)))
+
+(defun %settle (promise state result)
+  "Flip PROMISE to STATE once, wake its waiters, then deliver to Blackbird
+   (on its loop, or here). Returns T and the ON-CANCEL function it took when
+   this call won; NIL when PROMISE was already settled."
+  (let ((won nil)
+        (on-cancel nil))
+    (bt2:with-lock-held ((%lock promise))
+      (when (eq (%state promise) :pending)
+        (setf won t
+              (%state promise) state
+              (%result promise) result
+              on-cancel (shiftf (%on-cancel promise) nil))
+        (bt2:condition-broadcast (%cv promise))))
+    (when won
+      (let ((loop (%loop promise)))
+        (if loop
+            (wake-call (%backend promise) loop
+                       (lambda () (%deliver promise state result)))
+            (%deliver promise state result))))
+    (values won on-cancel)))
+
+(defun make-promise (&key loop (backend *event-backend*) on-cancel token)
+  "A promise that outside code settles: (values promise resolve reject).
+
+   RESOLVE (&rest values) and REJECT (condition) are safe from any thread;
+   the first call wins and returns T, later calls return NIL. Values are
+   plain values, not promises. WAIT-PROMISE waiters wake at once.
+   LOOP: attached Blackbird callbacks run on LOOP (WAKE-CALL on BACKEND).
+   No LOOP: they run on the settling thread, so attach before handing out
+   RESOLVE / REJECT, or settle on the thread that attaches.
+   ON-CANCEL: function of the reason; CANCEL-PROMISE calls it once while
+   the promise is pending (after rejecting it).
+   TOKEN (a CANCEL-TOKEN) cancels it, as LINK-CANCEL-TOKEN. Tokens are
+   loop-confined: with TOKEN, give LOOP when settling from another thread."
+  (when on-cancel (check-type on-cancel function))
+  (when loop (setf backend (%require-backend backend)))
+  (let* ((promise (make-instance 'shared-promise
+                                 :loop loop :backend backend :on-cancel on-cancel))
+         (resolve (lambda (&rest values)
+                    (when (typep (first values) 'blackbird:promise)
+                      (error 'event-error :backend backend :loop loop
+                                          :message "make-promise: resolve takes values, not a promise"))
+                    (values (%settle promise :resolved values))))
+         (reject (lambda (condition)
+                   (check-type condition condition)
+                   (values (%settle promise :rejected condition)))))
+    (link-cancel-token promise token)
+    (values promise resolve reject)))
+
+(defun %wait-settled (promise timeout)
+  "Block until PROMISE (a SHARED-PROMISE) settles or TIMEOUT seconds pass.
+   Returns its state (:PENDING on timeout) and result."
+  (let ((deadline (and timeout
+                       (+ (get-internal-real-time)
+                          (round (* timeout internal-time-units-per-second)))))
+        (lock (%lock promise))
+        (cv (%cv promise)))
+    (bt2:with-lock-held (lock)
+      (loop while (eq (%state promise) :pending)
+            do (if deadline
+                   (let ((left (- deadline (get-internal-real-time))))
+                     (if (plusp left)
+                         (bt2:condition-wait cv lock
+                                             :timeout (float (/ left internal-time-units-per-second) 1d0))
+                         (return)))
+                   (bt2:condition-wait cv lock)))
+      (values (%state promise) (%result promise)))))
+
+(defun %shared-twin (promise loop backend)
+  "A SHARED-PROMISE settled with PROMISE (a Blackbird promise or a starter).
+   It attaches through WAKE-CALL on LOOP when given, else here."
+  (multiple-value-bind (twin resolve reject) (make-promise)
+    (let ((start (lambda ()
+                   (if blackbird:*debug-on-error*
+                       (funcall (%starter promise) resolve reject)
+                       (handler-case (funcall (%starter promise) resolve reject)
+                         (error (e) (funcall reject e)))))))
+      (if loop
+          (wake-call (%require-backend backend) loop start)
+          (funcall start)))
+    twin))
+
+(defun wait-promise (promise &key timeout loop (backend *event-backend*))
+  "Block the calling thread until PROMISE settles; return its value(s), or
+   re-signal the condition it was rejected with. Drives no loop.
+
+   A MAKE-PROMISE promise is waited on directly (lock + condition variable).
+   Any other Blackbird promise (or a (lambda (resolve reject)) starter) is
+   attached through WAKE-CALL on LOOP (BACKEND) when LOOP is given, else on
+   this thread, which is safe only when nothing settles it concurrently.
+   TIMEOUT (seconds) signals AWAIT-TIMEOUT; PROMISE is left as it is."
+  (check-type promise (or function blackbird:promise))
+  (when timeout (check-type timeout (real 0)))
+  (let ((target (if (typep promise 'shared-promise)
+                    promise
+                    (%shared-twin promise loop backend))))
+    (multiple-value-bind (state result) (%wait-settled target timeout)
+      (ecase state
+        (:resolved (values-list result))
+        (:rejected (error result))
+        (:pending (error 'await-timeout
+                         :seconds timeout :backend backend :loop loop
+                         :message (format nil "wait-promise timed out after ~A s" timeout)))))))
+
+(defun promise-state (promise)
+  "PROMISE's state: :PENDING, :RESOLVED or :REJECTED. A MAKE-PROMISE promise
+   reports its own state at once, before delivery to its loop."
+  (check-type promise blackbird:promise)
+  (let ((p (blackbird-base:lookup-forwarded-promise promise)))
+    (cond ((typep p 'shared-promise)
+           (bt2:with-lock-held ((%lock p)) (%state p)))
+          ;; Blackbird keeps ERRORED unexported.
+          ((blackbird-base::promise-errored-p p) :rejected)
+          ((blackbird:promise-finished-p p) :resolved)
+          (t :pending))))
+
 (defun cancel-promise (promise &optional reason)
   "Cancel the stored event-handle if still pending; reject with REASON (a
-   condition, default an EVENT-CANCELED) if still outstanding."
+   condition, default an EVENT-CANCELED) if still outstanding. A MAKE-PROMISE
+   promise settles through its lock (waiters wake), then its ON-CANCEL runs."
   (check-type promise blackbird:promise)
   (let ((reason (or reason (make-condition 'event-canceled :message "promise canceled")))
         (entry (%forget-handle promise)))
@@ -238,6 +378,10 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
            (cancel backend handle)))))
     ;; A promise that took another promise's result forwards to it.
     (let ((target (blackbird-base:lookup-forwarded-promise promise)))
-      (unless (blackbird:promise-finished-p target)
-        (blackbird:signal-error target reason))))
+      (if (typep target 'shared-promise)
+          (multiple-value-bind (won on-cancel) (%settle target :rejected reason)
+            (when (and won on-cancel)
+              (funcall on-cancel reason)))
+          (unless (blackbird:promise-finished-p target)
+            (blackbird:signal-error target reason)))))
   promise)

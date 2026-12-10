@@ -42,6 +42,7 @@
    #:check-cancel
    #:cancel-after
    #:close-cancel-token
+   #:request-cancel-on-loop
    ;; conditions
    #:event-error
    #:event-error-backend

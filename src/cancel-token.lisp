@@ -3,7 +3,7 @@
 ;;; Cancel tokens (#32): carry cancellation through a call tree.
 ;;; Node AbortController / AbortSignal, .NET CancellationToken, Go context.
 ;;; A token is loop-confined like the loop's own handles: cancel it from
-;;; another thread with (wake-call backend loop (lambda () (request-cancel tok))).
+;;; another thread with REQUEST-CANCEL-ON-LOOP (a WAKE-CALL).
 
 (define-condition event-timeout (event-canceled)
   ((seconds :initarg :seconds :reader event-timeout-seconds :initform nil))
@@ -130,4 +130,15 @@ stops when it is canceled; CHECK-CANCEL signals the reason."))
    canceled only by an explicit REQUEST-CANCEL. Idempotent. Returns TOKEN."
   (check-type token cancel-token)
   (%disarm token)
+  token)
+
+(defun request-cancel-on-loop (token loop &key (backend *event-backend*) reason)
+  "REQUEST-CANCEL TOKEN on LOOP's thread, through WAKE-CALL: safe from any
+   thread. Returns TOKEN at once; the cancel runs on LOOP's next turn."
+  (check-type token cancel-token)
+  (when reason (check-type reason condition))
+  (unless (and backend loop)
+    (error 'event-error :backend backend :loop loop
+                        :message "request-cancel-on-loop: pass :backend or bind *event-backend*, and a loop"))
+  (wake-call backend loop (lambda () (request-cancel token reason)))
   token)

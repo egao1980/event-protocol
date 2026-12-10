@@ -12,6 +12,9 @@
            #:submit-promise
            #:cancel-promise
            #:link-cancel-token
+           #:make-promise
+           #:wait-promise
+           #:promise-state
            ;; task groups
            #:task-group
            #:task-group-p
