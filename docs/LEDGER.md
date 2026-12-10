@@ -21,8 +21,10 @@ Evidence:
   `resolve-rejects-a-promise-value`, `make-promise-without-loop-delivers-on-settling-thread`,
   `make-promise-loop-hop`, `make-promise-token-link`, `request-cancel-on-loop-from-another-thread`,
   `wait-promise-on-blackbird-promise`, `make-promise-stress` (2000 promises, 4 settlers + 1 waiter).
+- ECL 26.5.5 local (`cl-repo ecl`, `asdf:test-system "event-protocol/promises"`): green after the test threads moved to BT v1.
 - Backends against this checkout (`CL_SOURCE_REGISTRY`, resolved 0.6.0): event-backend-libuv `cl-repo test` 14/14 green;
   event-backend-libev green; event-backend-nio on ABCL (`cl-repo abcl`, `asdf:test-system`) green.
 
 Open:
+- bordeaux-threads 0.9.4: `bt2:make-thread` on ECL 26.5.5 signals "Attempted to recursively lock" in its own thread wrapper (repro: 200 × 8 threads of `(lambda () i)`, compiled). Tests use `bt:make-thread`; library uses only bt2 locks and condition variables. Upstream report not filed (needs the user's OK).
 - event-backend-nio#8: non-ABCL branch does not compile on SBCL (pre-existing, unrelated).
