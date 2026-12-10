@@ -236,7 +236,9 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
    (loop :initarg :loop :initform nil :reader %loop
          :documentation "Loop that runs Blackbird callbacks, or NIL (settling thread).")
    (on-cancel :initarg :on-cancel :initform nil :accessor %on-cancel
-              :documentation "Function of the reason, taken once by CANCEL-PROMISE."))
+              :documentation "Function of the reason, taken once by CANCEL-PROMISE.")
+   (observers :initform '() :accessor %observers
+              :documentation "ON-SETTLED functions, newest first. Under LOCK."))
   (:documentation "Promise from MAKE-PROMISE: settled once, from any thread.
 WAIT-PROMISE blocks on its lock and condition variable."))
 
@@ -245,20 +247,31 @@ WAIT-PROMISE blocks on its lock and condition variable."))
       (apply #'blackbird-base:finish promise result)
       (blackbird:signal-error promise result)))
 
+(defun %notify-observer (function state result)
+  "Call an ON-SETTLED FUNCTION; an error it signals is warned and dropped."
+  (handler-case (funcall function state result)
+    (error (e)
+      (warn "on-settled callback failed: ~A" e))))
+
 (defun %settle (promise state result)
   "Flip PROMISE to STATE once, wake its waiters, then deliver to Blackbird
    (on its loop, or here). Returns T and the ON-CANCEL function it took when
-   this call won; NIL when PROMISE was already settled."
+   this call won; NIL when PROMISE was already settled. ON-SETTLED
+   observers run here, before delivery."
   (let ((won nil)
-        (on-cancel nil))
+        (on-cancel nil)
+        (observers '()))
     (bt2:with-lock-held ((%lock promise))
       (when (eq (%state promise) :pending)
         (setf won t
               (%state promise) state
               (%result promise) result
-              on-cancel (shiftf (%on-cancel promise) nil))
+              on-cancel (shiftf (%on-cancel promise) nil)
+              observers (shiftf (%observers promise) '()))
         (bt2:condition-broadcast (%cv promise))))
     (when won
+      (dolist (function (reverse observers))
+        (%notify-observer function state result))
       (let ((loop (%loop promise)))
         (if loop
             (wake-call (%backend promise) loop
@@ -384,4 +397,32 @@ WAIT-PROMISE blocks on its lock and condition variable."))
               (funcall on-cancel reason)))
           (unless (blackbird:promise-finished-p target)
             (blackbird:signal-error target reason)))))
+  promise)
+
+(defun on-settled (promise function &key loop (backend *event-backend*))
+  "Call FUNCTION with (state result) once PROMISE settles, without blocking:
+   STATE :RESOLVED with RESULT the list of values, or :REJECTED with RESULT
+   the condition. Returns PROMISE.
+
+   A MAKE-PROMISE promise: safe from any thread. FUNCTION runs on the
+   settling thread (before Blackbird delivery), or here at once when PROMISE
+   is settled already. Any other Blackbird promise (or a (lambda (resolve
+   reject)) starter) is attached through WAKE-CALL on LOOP (BACKEND) when
+   LOOP is given, else on this thread, as WAIT-PROMISE does. An error
+   FUNCTION signals is warned and dropped."
+  (check-type promise (or function blackbird:promise))
+  (check-type function function)
+  (let ((target (if (typep promise 'blackbird:promise)
+                    (blackbird-base:lookup-forwarded-promise promise)
+                    promise)))
+    (if (typep target 'shared-promise)
+        (multiple-value-bind (state result)
+            (bt2:with-lock-held ((%lock target))
+              (if (eq (%state target) :pending)
+                  (progn (push function (%observers target))
+                         (values :pending nil))
+                  (values (%state target) (%result target))))
+          (unless (eq state :pending)
+            (%notify-observer function state result)))
+        (on-settled (%shared-twin promise loop backend) function)))
   promise)

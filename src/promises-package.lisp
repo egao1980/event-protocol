@@ -15,6 +15,7 @@
            #:make-promise
            #:wait-promise
            #:promise-state
+           #:on-settled
            ;; task groups
            #:task-group
            #:task-group-p

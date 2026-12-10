@@ -16,7 +16,7 @@ Generics + conditions + shared conformance suite. **No natives here.**
 App DX (promises) is the secondary ASDF system `event-protocol/promises`
 (package `event-protocol/promises`, nickname `stack-event-promises`):
 `defer-promise`, `sleep-promise`, `submit-promise`, `cancel-promise`, `await`,
-`gather`, `run-promise`, `make-promise`, `wait-promise`, `promise-state`.
+`gather`, `run-promise`, `make-promise`, `wait-promise`, `promise-state`, `on-settled`.
 Blackbird and bordeaux-threads live only in that system. **Backends stay
 callback + cancel tokens.**
 
@@ -69,6 +69,7 @@ asyncio thread), a plain thread with no loop.
 | `concurrent.futures.Future.result(timeout)` | `(wait-promise p :timeout s)` (blocks; no loop driven) → `await-timeout` |
 | `fut.add_done_callback` on cancel / `AbortSignal` | `:on-cancel (lambda (reason) …)`, `:token tok` |
 | `fut.done()` / `fut.exception()` | `(promise-state p)` → `:pending` / `:resolved` / `:rejected` |
+| `cf.add_done_callback(f)` (any thread, 0.7.0) | `(on-settled p (lambda (state result) …))`: settling thread, or at once |
 | `loop.call_soon_threadsafe(task.cancel)` | `(request-cancel-on-loop tok loop :backend b)` |
 
 - `resolve` / `reject` flip the state under the promise's own lock and wake
@@ -78,6 +79,10 @@ asyncio thread), a plain thread with no loop.
   runs once (not after a resolve).
 - `wait-promise` on any other Blackbird promise attaches through
   `wake-call` on `:loop` when given (else on the calling thread).
+- `on-settled` (0.7.0) observes without blocking and from any thread: for a
+  bridge that must not hold a thread per pending promise (Python awaiting a
+  Lisp promise). `result` is the values list or the condition. Other
+  promises attach through `wake-call` on `:loop`, as for `wait-promise`.
 
 ## Cancel tokens and task groups (0.5.0)
 
