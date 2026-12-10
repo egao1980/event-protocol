@@ -31,3 +31,17 @@ Evidence:
 Open:
 - bordeaux-threads 0.9.4: `bt2:make-thread` on ECL 26.5.5 signals "Attempted to recursively lock" in its own thread wrapper (repro: 200 × 8 threads of `(lambda () i)`, compiled). Tests use `bt:make-thread`; library uses only bt2 locks and condition variables. Upstream report not filed (needs the user's OK).
 - event-backend-nio#8: non-ABCL branch does not compile on SBCL (pre-existing, unrelated).
+
+## on-settled (0.7.0, 2026-12-10)
+
+For python-backend-cffi P4: Python awaiting a Lisp promise must observe it
+without blocking a thread per promise, from the asyncio thread.
+
+Done:
+- `(on-settled promise function &key loop backend)`: FUNCTION of (state result) once settled.
+  `make-promise` promises: thread-safe; runs on the settling thread before Blackbird delivery,
+  or at once when settled. Others: attached through `wake-call` on `:loop` (as `wait-promise`).
+  An observer error is warned and dropped. `cancel-promise` goes through the same path.
+- Tests in `tests/promises/make-promise-test.lisp`: settling-thread delivery (8 observers),
+  already settled, cancel, warned error, 200-round add/settle race, plain promise via a hop loop.
+- README row; version 0.7.0.

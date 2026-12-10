@@ -220,3 +220,78 @@
       (mapc #'bt:join-thread settlers)
       (ok (bt:join-thread waiter) "the waiter saw every value")
       (ok (every (lambda (w) (= w 1)) wins) "each of 2000 promises won once"))))
+
+;;; ON-SETTLED (0.7.0)
+
+(deftest on-settled-runs-once-on-the-settling-thread
+  (multiple-value-bind (p resolve) (make-promise)
+    (let* ((lock (bt2:make-lock))
+           (seen '())
+           (fn (lambda (state result)
+                 (bt2:with-lock-held (lock)
+                   (push (list state result (bt:current-thread)) seen)))))
+      (mapc #'bt:join-thread (start-threads 8 (lambda (i) (declare (ignore i)) (on-settled p fn))))
+      (ok (null seen) "nothing runs while pending")
+      (let ((settler (bt:make-thread (lambda () (funcall resolve 1 2) (bt:current-thread)))))
+        (let ((thread (bt:join-thread settler)))
+          (ok (= (length seen) 8) "every observer ran once")
+          (ok (every (lambda (s) (equal s (list :resolved '(1 2) thread))) seen)
+              "with the values, on the settling thread"))))))
+
+(deftest on-settled-after-settle-runs-at-once
+  (multiple-value-bind (p resolve reject) (make-promise)
+    (declare (ignore resolve))
+    (let ((c (make-condition 'event-error :message "x"))
+          (seen nil))
+      (funcall reject c)
+      (ok (eq (on-settled p (lambda (state result) (setf seen (list state result)))) p))
+      (ok (equal seen (list :rejected c)) "rejected: the condition, here and now"))))
+
+(deftest on-settled-sees-cancel
+  (let ((p (make-promise))
+        (seen nil))
+    (on-settled p (lambda (state result) (setf seen (list state (type-of result)))))
+    (cancel-promise p)
+    (ok (equal seen '(:rejected event-canceled)))))
+
+(deftest on-settled-error-is-warned
+  (multiple-value-bind (p resolve) (make-promise)
+    (let ((after nil)
+          (warned 0))
+      (on-settled p (lambda (s r) (declare (ignore s r)) (error "observer fails")))
+      (on-settled p (lambda (s r) (declare (ignore s)) (setf after r)))
+      (handler-bind ((warning (lambda (w) (incf warned) (muffle-warning w))))
+        (funcall resolve :v))
+      (ok (= warned 1) "the failing observer is warned")
+      (ok (equal after '(:v)) "later observers still run"))))
+
+(deftest on-settled-race-with-settle
+  ;; Observers added while another thread settles: each runs exactly once.
+  (let ((ok t))
+    (dotimes (r 200)
+      (multiple-value-bind (p resolve) (make-promise)
+        (let* ((count 0)
+               (lock (bt2:make-lock))
+               (fn (lambda (s v) (declare (ignore s v)) (bt2:with-lock-held (lock) (incf count))))
+               (go nil)
+               (adders (start-threads 4 (lambda (i) (declare (ignore i))
+                                          (loop until go do (bt:thread-yield))
+                                          (dotimes (k 5) (on-settled p fn)))))
+               (settler (bt:make-thread (lambda () (loop until go do (bt:thread-yield))
+                                          (funcall resolve r)))))
+          (setf go t)
+          (mapc #'bt:join-thread (cons settler adders))
+          (unless (= count 20) (setf ok nil)))))
+    (ok ok "20 observers, 20 calls, every round")))
+
+(deftest on-settled-plain-promise-through-loop
+  (call-with-hop-loop
+   (lambda (backend loop thread)
+     (let ((p (blackbird-base:make-promise)))
+       (multiple-value-bind (done resolve-done) (make-promise)
+         (on-settled p (lambda (state result)
+                         (funcall resolve-done (list state result (bt:current-thread))))
+                     :loop loop :backend backend)
+         (wake-call backend loop (lambda () (blackbird-base:finish p :x)))
+         (ok (equal (wait-promise done :timeout 5) (list :resolved '(:x) thread))
+             "attached and delivered on the loop thread"))))))
