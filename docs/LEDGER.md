@@ -25,6 +25,9 @@ Evidence:
 - Backends against this checkout (`CL_SOURCE_REGISTRY`, resolved 0.6.0): event-backend-libuv `cl-repo test` 14/14 green;
   event-backend-libev green; event-backend-nio on ABCL (`cl-repo abcl`, `asdf:test-system`) green.
 
+- PR #40 merged (4c89d03); CI run 48448261656 green (ubuntu, macos, windows, ecl); first run 48446866058 failed on ECL (bt2 thread wrapper, below).
+- Publish run 48449209361 green; `cl-repo info event-protocol:0.6.0` shows version 0.6.0.
+
 Open:
 - bordeaux-threads 0.9.4: `bt2:make-thread` on ECL 26.5.5 signals "Attempted to recursively lock" in its own thread wrapper (repro: 200 × 8 threads of `(lambda () i)`, compiled). Tests use `bt:make-thread`; library uses only bt2 locks and condition variables. Upstream report not filed (needs the user's OK).
 - event-backend-nio#8: non-ABCL branch does not compile on SBCL (pre-existing, unrelated).
