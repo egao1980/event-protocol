@@ -242,7 +242,7 @@
         (thread nil))
     (with-tg-loop (backend loop)
       (setf thread
-            (sb-thread:make-thread
+            (stack-concurrency:make-thread
              (lambda ()
                (sleep (* 2 +short+))
                (backend-wake-call backend loop (lambda () (request-cancel parent))))
@@ -251,7 +251,7 @@
                      (spawn-task g (lambda (token) (sleep-promise *event-loop* +long+ :token token))))
                    'event-canceled))
       (ng (typep (cancel-token-reason parent) 'event-timeout)))
-    (ok (not (eq :timeout (sb-thread:join-thread thread :timeout 5 :default :timeout)))
+    (ok (not (eq :timeout (handler-case (stack-concurrency:join-thread thread :timeout 5) (stack-concurrency:join-timeout () :timeout))))
         "canceling thread joined")))
 
 #-sbcl

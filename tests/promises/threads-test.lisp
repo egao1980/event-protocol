@@ -26,12 +26,12 @@
   (let* ((threads 8)
          (rounds 2000)
          (workers (loop repeat threads
-                        collect (bt:make-thread
+                        collect (stack-concurrency:make-thread
                                  (lambda ()
                                    (handler-case (%promise-rounds rounds)
                                      (serious-condition (c) c)))
                                  :name "promise-worker")))
-         (results (mapcar #'bt:join-thread workers)))
+         (results (mapcar #'stack-concurrency:join-thread workers)))
     (ok (every #'consp results)
         (format nil "no worker failed: ~{~A~^, ~}"
                 (remove-if #'consp results)))
