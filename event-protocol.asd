@@ -1,5 +1,5 @@
 (defsystem "event-protocol"
-  :version "0.7.0"
+  :version "0.7.1"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -14,7 +14,7 @@
   :in-order-to ((test-op (test-op "event-protocol/tests" "event-protocol/promises/tests")))
   :properties
   (:cl-repo (:provides ("event-protocol" "event-protocol/conformance"
-                       "event-protocol/promises"))))
+                        "event-protocol/promises"))))
 
 (defsystem "event-protocol/tests"
   :depends-on ("event-protocol" "rove")
