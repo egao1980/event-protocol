@@ -1,5 +1,5 @@
 (defsystem "event-protocol"
-  :version "0.7.1"
+  :version "0.7.2"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -48,7 +48,7 @@
 ;;; Promise facade — Blackbird stays out of the core system.
 (defsystem "event-protocol/promises"
   :description "Blackbird promise facade over event-protocol (callback + cancel)"
-  :depends-on ("event-protocol" "blackbird" "bordeaux-threads")
+  :depends-on ("event-protocol" "blackbird" (:version "concurrency-protocol" "0.1.0"))
   :serial t
   :pathname "src"
   :components ((:file "promises-package")
@@ -57,7 +57,7 @@
   :in-order-to ((test-op (test-op "event-protocol/promises/tests"))))
 
 (defsystem "event-protocol/promises/tests"
-  :depends-on ("event-protocol/promises" "bordeaux-threads" "rove")
+  :depends-on ("event-protocol/promises" "concurrency-protocol" "rove")
   :pathname "tests/promises"
   :serial t
   :components ((:file "package")
@@ -69,5 +69,5 @@
                (:file "task-group-test")
                (:file "make-promise-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))

@@ -19,17 +19,17 @@
 (deftest wake-from-other-thread
   "asyncio call_soon_threadsafe from another thread."
   (let ((seen nil)
-        (ready (sb-thread:make-semaphore :count 0)))
+        (ready (stack-concurrency:make-semaphore :count 0)))
     (with-test-loop (backend loop)
       ;; Keep loop alive until foreign thread schedules work.
       (sleep* backend loop 0.05
               :callback (lambda ()
-                          (sb-thread:signal-semaphore ready)
+                          (stack-concurrency:signal-semaphore ready)
                           ;; Stay alive a bit longer for the wake.
                           (sleep* backend loop 0.25 :callback (lambda ()))))
-      (sb-thread:make-thread
+      (stack-concurrency:make-thread
        (lambda ()
-         (sb-thread:wait-on-semaphore ready)
+         (stack-concurrency:wait-on-semaphore ready)
          (backend-wake-call backend loop
                             (lambda ()
                               (push :from-thread seen)

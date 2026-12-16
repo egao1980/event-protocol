@@ -8,14 +8,14 @@
 (defclass hop-backend (null-backend) ())
 
 (defclass hop-loop (null-loop)
-  ((lock :initform (bt2:make-lock :name "hop-loop") :reader hop-lock)
+  ((lock :initform (stack-concurrency:make-lock :name "hop-loop") :reader hop-lock)
    (inbox :initform '() :accessor hop-inbox)))
 
 (defmethod make-event-loop ((backend hop-backend) &key)
   (make-instance 'hop-loop :backend backend))
 
 (defmethod wake-call ((backend hop-backend) (loop hop-loop) function)
-  (bt2:with-lock-held ((hop-lock loop))
+  (stack-concurrency:with-lock ((hop-lock loop))
     (push function (hop-inbox loop)))
   loop)
 
@@ -23,7 +23,7 @@
   (setf (null-loop-running-p loop) t)
   (with-event-loop-var (loop)
     (loop while (null-loop-running-p loop)
-          do (let ((fns (bt2:with-lock-held ((hop-lock loop))
+          do (let ((fns (stack-concurrency:with-lock ((hop-lock loop))
                           (shiftf (hop-inbox loop) '()))))
                (cond (fns (mapc #'funcall (reverse fns)))
                      (stop-when-idle (setf (null-loop-running-p loop) nil))
@@ -34,17 +34,17 @@
   "Run a HOP-LOOP on its own thread; call FN with backend, loop, thread."
   (let* ((backend (make-instance 'hop-backend))
          (loop (make-event-loop backend))
-         (thread (bt:make-thread (lambda () (run backend loop :stop-when-idle nil))
-                                  :name "hop-loop")))
+         (thread (stack-concurrency:make-thread (lambda () (run backend loop :stop-when-idle nil))
+                                                :name "hop-loop")))
     (unwind-protect (funcall fn backend loop thread)
       (wake-call backend loop (lambda () (stop backend loop)))
-      (bt:join-thread thread))))
+      (stack-concurrency:join-thread thread))))
 
 (defun start-threads (n fn)
   "N threads calling FN with their index; returns them."
   (loop for i below n
         collect (let ((i i))
-                  (bt:make-thread (lambda () (funcall fn i)) :name "promise-test"))))
+                  (stack-concurrency:make-thread (lambda () (funcall fn i)) :name "promise-test"))))
 
 (deftest make-promise-first-settle-wins
   (let ((rounds 200)
@@ -55,14 +55,14 @@
         (let* ((go nil)
                (threads (start-threads
                          8 (lambda (i)
-                             (loop until go do (bt:thread-yield))
+                             (loop until go do (stack-concurrency:thread-yield))
                              (if (evenp i)
                                  (funcall resolve i)
                                  (funcall reject (make-condition 'simple-error
                                                                  :format-control "t~D"
                                                                  :format-arguments (list i))))))))
           (setf go t)
-          (let ((wins (count t (mapcar #'bt:join-thread threads))))
+          (let ((wins (count t (mapcar #'stack-concurrency:join-thread threads))))
             (unless (= wins 1) (setf all-one nil)))
           (unless (member (promise-state p) '(:resolved :rejected))
             (setf states-ok nil)))))
@@ -78,7 +78,7 @@
       (ok (eq t (funcall resolve :a :b)))
       (ok (null (funcall resolve :late)) "a second resolve loses")
       (ok (every (lambda (r) (equal r '(:a :b)))
-                 (mapcar #'bt:join-thread waiters))
+                 (mapcar #'stack-concurrency:join-thread waiters))
           "all waiters get both values")
       (ok (equal (multiple-value-list (wait-promise p)) '(:a :b))
           "a settled promise returns at once"))))
@@ -97,19 +97,19 @@
 
 (deftest cancel-promise-runs-on-cancel-once-and-wakes-waiters
   (let ((calls 0)
-        (lock (bt2:make-lock)))
+        (lock (stack-concurrency:make-lock)))
     (multiple-value-bind (p resolve)
         (make-promise :on-cancel (lambda (reason)
                                    (declare (ignore reason))
-                                   (bt2:with-lock-held (lock) (incf calls))))
+                                   (stack-concurrency:with-lock (lock) (incf calls))))
       (let ((waiters (start-threads 3 (lambda (i) (declare (ignore i))
                                         (handler-case (wait-promise p :timeout 10)
                                           (event-canceled () :canceled))))))
         (sleep 0.05)
-        (mapc #'bt:join-thread
+        (mapc #'stack-concurrency:join-thread
               (start-threads 4 (lambda (i) (declare (ignore i)) (cancel-promise p))))
         (ok (= calls 1) "on-cancel ran once")
-        (ok (every (lambda (r) (eq r :canceled)) (mapcar #'bt:join-thread waiters))
+        (ok (every (lambda (r) (eq r :canceled)) (mapcar #'stack-concurrency:join-thread waiters))
             "waiters woke with the cancel reason")
         (ok (null (funcall resolve 1)) "resolve after cancel loses")
         (cancel-promise p)
@@ -132,9 +132,9 @@
 (deftest make-promise-without-loop-delivers-on-settling-thread
   (multiple-value-bind (p resolve) (make-promise)
     (let ((seen nil))
-      (blackbird:attach p (lambda (v) (setf seen (list v (bt:current-thread)))))
-      (let ((settler (bt:make-thread (lambda () (funcall resolve 7) (bt:current-thread)))))
-        (let ((thread (bt:join-thread settler)))
+      (blackbird:attach p (lambda (v) (setf seen (list v (stack-concurrency:current-thread)))))
+      (let ((settler (stack-concurrency:make-thread (lambda () (funcall resolve 7) (stack-concurrency:current-thread)))))
+        (let ((thread (stack-concurrency:join-thread settler)))
           (ok (equal seen (list 7 thread))))))))
 
 (deftest make-promise-loop-hop
@@ -142,8 +142,8 @@
    (lambda (backend loop thread)
      (multiple-value-bind (p resolve) (make-promise :loop loop :backend backend)
        (multiple-value-bind (seen done) (make-promise)
-         (blackbird:attach p (lambda (v) (funcall done (list v (bt:current-thread)))))
-         (bt:join-thread (bt:make-thread (lambda () (funcall resolve :hop))))
+         (blackbird:attach p (lambda (v) (funcall done (list v (stack-concurrency:current-thread)))))
+         (stack-concurrency:join-thread (stack-concurrency:make-thread (lambda () (funcall resolve :hop))))
          (ok (eq (promise-state p) :resolved) "state flips before delivery")
          (ok (equal (wait-promise seen :timeout 10) (list :hop thread))
              "callback ran on the loop thread"))))))
@@ -168,8 +168,8 @@
      (declare (ignore thread))
      (let ((token (make-cancel-token)))
        (multiple-value-bind (p) (make-promise :loop loop :backend backend :token token)
-         (bt:join-thread
-          (bt:make-thread
+         (stack-concurrency:join-thread
+          (stack-concurrency:make-thread
            (lambda ()
              (request-cancel-on-loop token loop :backend backend
                                                 :reason (make-condition 'event-canceled
@@ -203,12 +203,12 @@
          (promises (make-array n))
          (resolvers (make-array n))
          (wins (make-array n :initial-element 0))
-         (lock (bt2:make-lock)))
+         (lock (stack-concurrency:make-lock)))
     (dotimes (i n)
       (multiple-value-bind (p resolve) (make-promise)
         (setf (aref promises i) p
               (aref resolvers i) resolve)))
-    (let ((waiter (bt:make-thread
+    (let ((waiter (stack-concurrency:make-thread
                    (lambda ()
                      (loop for i below n
                            always (eql (wait-promise (aref promises i) :timeout 30) i)))))
@@ -216,24 +216,24 @@
                      4 (lambda (k) (declare (ignore k))
                          (dotimes (i n)
                            (when (funcall (aref resolvers i) i)
-                             (bt2:with-lock-held (lock) (incf (aref wins i)))))))))
-      (mapc #'bt:join-thread settlers)
-      (ok (bt:join-thread waiter) "the waiter saw every value")
+                             (stack-concurrency:with-lock (lock) (incf (aref wins i)))))))))
+      (mapc #'stack-concurrency:join-thread settlers)
+      (ok (stack-concurrency:join-thread waiter) "the waiter saw every value")
       (ok (every (lambda (w) (= w 1)) wins) "each of 2000 promises won once"))))
 
 ;;; ON-SETTLED (0.7.0)
 
 (deftest on-settled-runs-once-on-the-settling-thread
   (multiple-value-bind (p resolve) (make-promise)
-    (let* ((lock (bt2:make-lock))
+    (let* ((lock (stack-concurrency:make-lock))
            (seen '())
            (fn (lambda (state result)
-                 (bt2:with-lock-held (lock)
-                   (push (list state result (bt:current-thread)) seen)))))
-      (mapc #'bt:join-thread (start-threads 8 (lambda (i) (declare (ignore i)) (on-settled p fn))))
+                 (stack-concurrency:with-lock (lock)
+                   (push (list state result (stack-concurrency:current-thread)) seen)))))
+      (mapc #'stack-concurrency:join-thread (start-threads 8 (lambda (i) (declare (ignore i)) (on-settled p fn))))
       (ok (null seen) "nothing runs while pending")
-      (let ((settler (bt:make-thread (lambda () (funcall resolve 1 2) (bt:current-thread)))))
-        (let ((thread (bt:join-thread settler)))
+      (let ((settler (stack-concurrency:make-thread (lambda () (funcall resolve 1 2) (stack-concurrency:current-thread)))))
+        (let ((thread (stack-concurrency:join-thread settler)))
           (ok (= (length seen) 8) "every observer ran once")
           (ok (every (lambda (s) (equal s (list :resolved '(1 2) thread))) seen)
               "with the values, on the settling thread"))))))
@@ -271,16 +271,16 @@
     (dotimes (r 200)
       (multiple-value-bind (p resolve) (make-promise)
         (let* ((count 0)
-               (lock (bt2:make-lock))
-               (fn (lambda (s v) (declare (ignore s v)) (bt2:with-lock-held (lock) (incf count))))
+               (lock (stack-concurrency:make-lock))
+               (fn (lambda (s v) (declare (ignore s v)) (stack-concurrency:with-lock (lock) (incf count))))
                (go nil)
                (adders (start-threads 4 (lambda (i) (declare (ignore i))
-                                          (loop until go do (bt:thread-yield))
+                                          (loop until go do (stack-concurrency:thread-yield))
                                           (dotimes (k 5) (on-settled p fn)))))
-               (settler (bt:make-thread (lambda () (loop until go do (bt:thread-yield))
-                                          (funcall resolve r)))))
+               (settler (stack-concurrency:make-thread (lambda () (loop until go do (stack-concurrency:thread-yield))
+                                                         (funcall resolve r)))))
           (setf go t)
-          (mapc #'bt:join-thread (cons settler adders))
+          (mapc #'stack-concurrency:join-thread (cons settler adders))
           (unless (= count 20) (setf ok nil)))))
     (ok ok "20 observers, 20 calls, every round")))
 
@@ -290,7 +290,7 @@
      (let ((p (blackbird-base:make-promise)))
        (multiple-value-bind (done resolve-done) (make-promise)
          (on-settled p (lambda (state result)
-                         (funcall resolve-done (list state result (bt:current-thread))))
+                         (funcall resolve-done (list state result (stack-concurrency:current-thread))))
                      :loop loop :backend backend)
          (wake-call backend loop (lambda () (blackbird-base:finish p :x)))
          (ok (equal (wait-promise done :timeout 5) (list :resolved '(:x) thread))
