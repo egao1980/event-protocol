@@ -28,10 +28,17 @@ stops when it is canceled; CHECK-CANCEL signals the reason."))
 (defun cancel-token-p (x) (typep x 'cancel-token))
 
 (defun %run-cancel-callbacks (fns reason)
-  "Call every function in FNS with REASON, even when one signals."
-  (when fns
-    (unwind-protect (funcall (first fns) reason)
-      (%run-cancel-callbacks (rest fns) reason))))
+  "Run every callback, then propagate the first error without replacing it."
+  (let ((first-error nil))
+    (labels ((run-rest (pending)
+               (when pending
+                 (unwind-protect
+                      (handler-case (funcall (first pending) reason)
+                        (error (condition)
+                          (unless first-error (setf first-error condition))))
+                   (run-rest (rest pending))))))
+      (run-rest fns))
+    (when first-error (error first-error))))
 
 (defun %disarm (token)
   "Stop TOKEN's deadline timer and unlink it from its parent."

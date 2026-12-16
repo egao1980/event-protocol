@@ -55,6 +55,18 @@
     (ok seen)
     (ok (cancel-token-canceled-p token))))
 
+(deftest callback-errors-preserve-the-first-condition
+  (let ((token (make-cancel-token))
+        (first (make-condition 'simple-error :format-control "first"))
+        (seen nil))
+    (on-cancel token (lambda (r) (declare (ignore r)) (push 1 seen) (error first)))
+    (on-cancel token (lambda (r) (declare (ignore r)) (push 2 seen) (error "second")))
+    (on-cancel token (lambda (r) (declare (ignore r)) (push 3 seen)))
+    (ok (eq first (handler-case (request-cancel token) (error (c) c))))
+    (ok (equal '(3 2 1) seen))
+    (request-cancel token)
+    (ok (equal '(3 2 1) seen))))
+
 (deftest parent-cancels-child-with-its-reason
   (let* ((parent (make-cancel-token))
          (child (make-cancel-token :parent parent))
