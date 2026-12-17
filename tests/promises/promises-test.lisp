@@ -9,6 +9,7 @@
 
 (defclass null-loop (event-loop)
   ((running :initform nil :accessor null-loop-running-p)
+   (stop-pending :initform nil :accessor null-loop-stop-pending-p)
    (queue :initform '() :accessor null-loop-queue)))
 
 (defmethod make-event-loop ((backend null-backend) &key)
@@ -25,7 +26,10 @@
   (defer backend loop (or callback (lambda ()))))
 
 (defmethod run ((backend null-backend) (loop null-loop) &key (stop-when-idle t))
-  (setf (null-loop-running-p loop) t)
+  ;; A STOP before RUN ends this RUN at once and is used up.
+  (if (shiftf (null-loop-stop-pending-p loop) nil)
+      (return-from run loop)
+      (setf (null-loop-running-p loop) t))
   (with-event-loop-var (loop)
     (loop while (null-loop-running-p loop)
           do (let ((item (pop (null-loop-queue loop))))
@@ -40,7 +44,9 @@
   loop)
 
 (defmethod stop ((backend null-backend) (loop null-loop))
-  (setf (null-loop-running-p loop) nil)
+  (if (null-loop-running-p loop)
+      (setf (null-loop-running-p loop) nil)
+      (setf (null-loop-stop-pending-p loop) t))
   loop)
 
 (defmethod wake ((backend null-backend) (loop null-loop))

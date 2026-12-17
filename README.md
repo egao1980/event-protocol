@@ -137,6 +137,9 @@ Conformance suite: ASDF system `event-protocol/conformance` (0.5.0: needs
 `event-protocol/conformance:*test-backend-maker*` from a backend test system).
 Provenance: [`tests/conformance/PROVENANCE.md`](tests/conformance/PROVENANCE.md).
 
+`stop` on a loop that is not running is kept (0.7.3): the next `run` returns at
+once and uses it up, as libuv's `uv_stop`. Conformance test `stop-before-run`.
+
 ## Adding backend C later
 
 1. New repo `event-backend-<name>` depending on `event-protocol` (+ natives/overlays as needed).

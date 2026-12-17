@@ -15,6 +15,48 @@
       (run backend loop :stop-when-idle t))
     (ok (member :stop seen))))
 
+(defun %run-with-safety-net (backend loop seconds)
+  "RUN LOOP (:STOP-WHEN-IDLE NIL); a thread stops it after SECONDS if it has
+not returned by then. Returns the seconds RUN took."
+  (let* ((returned (stack-concurrency:make-semaphore :count 0))
+         (net (stack-concurrency:make-thread
+               (lambda ()
+                 (unless (stack-concurrency:wait-on-semaphore returned :timeout seconds)
+                   (backend-wake-call backend loop (lambda () (stop backend loop)))))
+               :name "stop-before-run safety net"))
+         (t0 (%now)))
+    (run backend loop :stop-when-idle nil)
+    (prog1 (- (%now) t0)
+      (stack-concurrency:signal-semaphore returned)
+      (stack-concurrency:join-thread net))))
+
+(deftest stop-before-run
+  "libuv uv_stop before uv_run: a STOP on a loop that is not running makes its
+next RUN return at once; that RUN uses the stop up, so the RUN after it runs
+normally (event-backend-libev#37). Checked with LOOP bound as *EVENT-LOOP*
+(as inside RUN-PROMISE) and not."
+  (dolist (bound '(nil t))
+    (testing (format nil "nothing pending on the loop, *event-loop* ~:[unbound~;bound~]" bound)
+      (with-test-loop (backend loop)
+        (let ((*event-loop* (and bound loop)))
+          (stop backend loop))
+        (ok (< (%run-with-safety-net backend loop 1.0) 0.5)
+            "the pending stop ends the next RUN at once")))
+    (testing (format nil "a timer pending, *event-loop* ~:[unbound~;bound~]" bound)
+      (let ((seen nil))
+        (with-test-loop (backend loop)
+          (sleep* backend loop 1.0
+                  :callback (lambda ()
+                              (push :timer seen)
+                              (stop backend loop)))
+          (let ((*event-loop* (and bound loop)))
+            (stop backend loop))
+          (ok (< (%run-with-safety-net backend loop 2.0) 0.5)
+              "the pending stop ends the next RUN at once")
+          (ok (null seen) "the timer has not fired")
+          (run backend loop :stop-when-idle t)
+          (ok (equal seen '(:timer)) "the stop was used up: the next RUN runs the timer"))))))
+
 (deftest defer-then-sleep
   "Idle work then timer (libuv idle + timer coexistence)."
   (let ((seen nil))
