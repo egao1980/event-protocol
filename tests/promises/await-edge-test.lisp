@@ -61,6 +61,43 @@
       (ok (and timer (event-handle-canceled-p timer))
           "the :timeout timer does not stay pending on the loop"))))
 
+(deftest await-cleans-up-on-a-non-local-exit
+  "event-protocol#47 (8): a THROW out of AWAIT cancels its timer and drops its
+token registration, so a later RUN :STOP-WHEN-IDLE T is not held by them."
+  (%with-recording-loop (backend loop)
+    (let ((token (make-cancel-token))
+          (fired nil))
+      (defer backend loop (lambda () (throw :out :thrown)))
+      (ok (eq :thrown (catch :out
+                        (await (blackbird:with-promise (resolve reject) nil)
+                               :timeout 30 :token token))))
+      (let ((timer (first (backend-timers backend))))
+        (ok (and timer (event-handle-canceled-p timer)) "the timeout timer is canceled"))
+      ;; A registration left on TOKEN would run AWAIT's SETTLE here.
+      (on-cancel token (lambda (reason) (declare (ignore reason)) (setf fired t)))
+      (request-cancel token)
+      (ok fired)
+      (let ((runs (backend-runs backend)))
+        (run backend loop :stop-when-idle t)
+        (ok (= (1+ runs) (backend-runs backend)) "RUN :STOP-WHEN-IDLE T returns")))))
+
+(deftest promise-state-of-plain-blackbird-promises
+  "event-protocol#47 (12): PROMISE-STATE through Blackbird's public API only."
+  (ok (eq :pending (promise-state (blackbird:with-promise (resolve reject) nil))))
+  (ok (eq :resolved (promise-state (blackbird:with-promise (resolve reject) (resolve 1)))))
+  (ok (eq :resolved (promise-state (blackbird:with-promise (resolve reject) (resolve)))))
+  (let ((p (blackbird:with-promise (resolve reject)
+             (reject (make-condition 'event-error :message "boom")))))
+    (ok (eq :rejected (promise-state p)))
+    (ok (eq :rejected (promise-state p)) "asking twice gives the same answer")
+    (ok (signals (wait-promise p) 'event-error) "the rejection is still delivered"))
+  (let ((p (blackbird:with-promise (resolve reject) nil)))
+    (ok (eq :pending (promise-state p)))
+    (let ((chained (blackbird:attach p (lambda (x) x))))
+      (blackbird:signal-error p (make-condition 'event-error :message "late"))
+      (ok (eq :rejected (promise-state p)) "pending, then rejected")
+      (ok (eq :rejected (promise-state chained)) "the rejection reaches a chained promise"))))
+
 (deftest await-rejects-a-non-promise
   (%with-recording-loop (backend loop)
     (ok (signals (await 42) 'type-error))))

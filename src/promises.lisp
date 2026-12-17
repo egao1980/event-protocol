@@ -73,6 +73,8 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
    TIMEOUT (seconds) signals AWAIT-TIMEOUT when PROMISE has not settled by then.
    TOKEN (a CANCEL-TOKEN) signals its reason once it is canceled; PROMISE is
    left as it is (pass the token to the work too).
+   On any exit, a non-local one included, the TIMEOUT timer is canceled and
+   the registration on TOKEN is removed.
    Call it from outside the loop, not from one of its callbacks."
   (check-type promise (or function blackbird:promise))
   (multiple-value-bind (eb el) (%event-context)
@@ -82,46 +84,53 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
           (running nil)
           (timer nil)
           (registration nil))
-      (flet ((settle ()
-               (setf done t)
-               (when timer
-                 (ignore-errors (cancel eb timer)))
-               (when registration
-                 (remove-on-cancel token (shiftf registration nil)))
-               ;; A stop before RUN would end the loop's next run instead.
-               (when running
-                 (stop eb el))))
-        (funcall (%starter promise)
-                 (lambda (&rest vs)
-                   (unless done
-                     (setf values vs)
-                     (settle)))
-                 (lambda (c)
-                   (unless done
-                     (setf err c)
-                     (settle))))
-        (when (and token (not done))
-          (setf registration
-                (on-cancel token (lambda (reason)
-                                   (unless done
-                                     (setf err reason)
-                                     (settle))))))
-        (when (and timeout (not done))
-          (setf timer
-                (sleep* eb el timeout
-                        :callback (lambda ()
-                                    (unless done
-                                      (setf timer nil
-                                            err (make-condition
-                                                 'await-timeout
-                                                 :seconds timeout
-                                                 :backend eb :loop el
-                                                 :message (format nil "await timed out after ~A s" timeout)))
-                                      (settle))))))
-        (unless done
-          (setf running t)
-          (unwind-protect (run eb el :stop-when-idle nil)
-            (setf running nil)))
+      (labels ((release ()
+                 (let ((h (shiftf timer nil)))
+                   (when h
+                     (ignore-errors (cancel eb h))))
+                 (let ((r (shiftf registration nil)))
+                   (when r
+                     (remove-on-cancel token r))))
+               (settle ()
+                 (setf done t)
+                 (release)
+                 ;; Not running yet: a STOP now would end the loop's next RUN.
+                 (when running
+                   (stop eb el))))
+        (unwind-protect
+             (progn
+               (funcall (%starter promise)
+                        (lambda (&rest vs)
+                          (unless done
+                            (setf values vs)
+                            (settle)))
+                        (lambda (c)
+                          (unless done
+                            (setf err c)
+                            (settle))))
+               (when (and token (not done))
+                 (setf registration
+                       (on-cancel token (lambda (reason)
+                                          (unless done
+                                            (setf err reason)
+                                            (settle))))))
+               (when (and timeout (not done))
+                 (setf timer
+                       (sleep* eb el timeout
+                               :callback (lambda ()
+                                           (unless done
+                                             (setf timer nil
+                                                   err (make-condition
+                                                        'await-timeout
+                                                        :seconds timeout
+                                                        :backend eb :loop el
+                                                        :message (format nil "await timed out after ~A s" timeout)))
+                                             (settle))))))
+               (unless done
+                 (setf running t)
+                 (run eb el :stop-when-idle nil)))
+          (setf running nil)
+          (release))
         (when err (error err))
         (values-list values)))))
 
@@ -364,15 +373,22 @@ WAIT-PROMISE blocks on its lock and condition variable."))
 
 (defun promise-state (promise)
   "PROMISE's state: :PENDING, :RESOLVED or :REJECTED. A MAKE-PROMISE promise
-   reports its own state at once, before delivery to its loop."
+   reports its own state at once, before delivery to its loop. For any other
+   Blackbird promise not yet resolved, each call attaches one errback that does
+   nothing (Blackbird exports no rejected-p; an errback runs at once on a
+   rejected promise)."
   (check-type promise blackbird:promise)
   (let ((p (blackbird-base:lookup-forwarded-promise promise)))
     (cond ((typep p 'shared-promise)
            (stack-concurrency:with-lock ((%lock p)) (%state p)))
-          ;; Blackbird keeps ERRORED unexported.
-          ((blackbird-base::promise-errored-p p) :rejected)
           ((blackbird:promise-finished-p p) :resolved)
-          (t :pending))))
+          (t
+           (let ((rejected nil))
+             (blackbird:attach-errback p (lambda (c)
+                                           (declare (ignore c))
+                                           (setf rejected t)
+                                           nil))
+             (if rejected :rejected :pending))))))
 
 (defun cancel-promise (promise &optional reason)
   "Cancel the stored event-handle if still pending; reject with REASON (a

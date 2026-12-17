@@ -52,7 +52,12 @@ process.")
   (:documentation "Enter the event loop until stopped or idle (when STOP-WHEN-IDLE)."))
 
 (defgeneric stop (backend loop)
-  (:documentation "Request loop exit after the current callback."))
+  (:documentation "Request loop exit after the current callback.
+
+On a LOOP that is not running, the stop is kept: the next RUN returns at once,
+without waiting for work, and uses the stop up, so the RUN after it runs
+normally (libuv's uv_stop). Every backend follows this; the conformance test
+STOP-BEFORE-RUN checks it."))
 
 (defgeneric defer (backend loop function &key)
   (:documentation "Schedule FUNCTION on LOOP (next tick). Returns an EVENT-HANDLE."))
