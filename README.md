@@ -20,6 +20,25 @@ App DX (promises) is the secondary ASDF system `event-protocol/promises`
 Blackbird and bordeaux-threads live only in that system. **Backends stay
 callback + cancel tokens.**
 
+## Default event backend
+
+Loading a backend registers a zero-argument constructor with
+`event-protocol:register-event-backend-maker`. The first one wins.
+Libuv passes `:preferred t` so it takes precedence in either load order.
+Registration stores a function in `event-protocol:*default-event-backend-maker*`
+without creating a backend or loop. Bind this variable to nil to disable
+the fallback.
+
+`run-promise` uses an explicit `:backend`, then a bound `*event-backend*`,
+then the registered constructor. It always opens a fresh loop. With no loop
+bound, `await` also opens a temporary loop for a starter or an existing
+promise. Both bind the backend and loop during the call and close any loop
+they created on every exit. A bound loop stays with its owner. Work already
+scheduled on another loop still needs that loop to run.
+
+Without a backend, both operations signal `event-error`. Timeouts and
+cancellation keep their existing conditions. No new restarts are needed.
+
 ## Promises from synchronous code (asyncio shape)
 
 | Python | event-protocol/promises |
@@ -39,7 +58,7 @@ callback + cancel tokens.**
    (stack-event-promises:gather
     (stack-http:get-async "https://httpbin.org/get")
     (stack-http:get-async "https://httpbin.org/uuid")))
- :backend (event-backend-libuv:make-libuv-backend)
+
  :timeout 30)
 ;; => (#<HTTP-RESPONSE> #<HTTP-RESPONSE>)
 ```
