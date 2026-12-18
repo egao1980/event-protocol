@@ -19,6 +19,17 @@
 
 (defun event-handle-p (x) (typep x 'event-handle))
 
+(defvar *default-event-backend-maker* nil
+  "Zero-argument constructor for the default backend. Bind to NIL to disable it.")
+
+(defun register-event-backend-maker (maker &key preferred)
+  "Register MAKER without calling it and return the selected constructor.
+   Keep the first registration unless PREFERRED is true."
+  (check-type maker function)
+  (when (or preferred (null *default-event-backend-maker*))
+    (setf *default-event-backend-maker* maker))
+  *default-event-backend-maker*)
+
 (defvar *event-backend* nil
   "Current EVENT-BACKEND. Required while running loop ops.")
 

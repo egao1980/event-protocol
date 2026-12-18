@@ -11,6 +11,8 @@
    #:event-handle-canceled-p
    #:event-handle-loop
    #:event-loop-backend
+   #:*default-event-backend-maker*
+   #:register-event-backend-maker
    #:*event-backend*
    #:*event-loop*
    #:with-event-backend

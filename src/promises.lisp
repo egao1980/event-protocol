@@ -61,22 +61,21 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
        (blackbird:attach-errback promise (lambda (c) (funcall reject c)))
        (blackbird:attach promise (lambda (&rest values) (apply resolve values)))))))
 
-(defun await (promise &key timeout token)
-  "Drive the bound loop (*EVENT-BACKEND* / *EVENT-LOOP*) until PROMISE settles;
-   return its value(s), or re-signal the condition it was rejected with.
+(defun %implicit-backend ()
+  (or *event-backend*
+      (let ((maker *default-event-backend-maker*))
+        (when maker (funcall maker)))))
 
-   PROMISE is a Blackbird promise, or a starter (lambda (resolve reject) ...)
-   that FUNCALLs one of them. The loop runs with :STOP-WHEN-IDLE NIL and is
-   stopped as soon as PROMISE settles, so work still pending on the loop
-   (idle pooled connections, timers) does not hold AWAIT. A promise that is
-   already settled returns without running the loop.
-   TIMEOUT (seconds) signals AWAIT-TIMEOUT when PROMISE has not settled by then.
-   TOKEN (a CANCEL-TOKEN) signals its reason once it is canceled; PROMISE is
-   left as it is (pass the token to the work too).
-   On any exit, a non-local one included, the TIMEOUT timer is canceled and
-   the registration on TOKEN is removed.
-   Call it from outside the loop, not from one of its callbacks."
-  (check-type promise (or function blackbird:promise))
+(defun %call-with-fresh-loop (backend thunk)
+  (%require-backend backend)
+  (let ((loop (make-event-loop backend)))
+    (unwind-protect
+         (with-event-backend (backend)
+           (with-event-loop-var (loop)
+             (funcall thunk)))
+      (close-event-loop backend loop))))
+
+(defun %await-bound (promise timeout token)
   (multiple-value-bind (eb el) (%event-context)
     (let ((values nil)
           (err nil)
@@ -134,33 +133,47 @@ promise itself is left as it is (cancel it with CANCEL-PROMISE)."))
         (when err (error err))
         (values-list values)))))
 
+(defun await (promise &key timeout token)
+  "Drive *EVENT-LOOP* until PROMISE settles and return its values or signal
+   its rejection. Without a bound loop, open a temporary one on *EVENT-BACKEND*
+   or the registered default backend and close it on every exit.
+
+   PROMISE is a Blackbird promise, or a starter (lambda (resolve reject) ...)
+   that FUNCALLs one of them. The loop runs with :STOP-WHEN-IDLE NIL and is
+   stopped as soon as PROMISE settles, so work still pending on the loop
+   (idle pooled connections, timers) does not hold AWAIT. A promise that is
+   already settled returns without running the loop.
+   TIMEOUT (seconds) signals AWAIT-TIMEOUT when PROMISE has not settled by then.
+   TOKEN (a CANCEL-TOKEN) signals its reason once it is canceled; PROMISE is
+   left as it is (pass the token to the work too).
+   On any exit, a non-local one included, the TIMEOUT timer is canceled and
+   the registration on TOKEN is removed.
+   Call it from outside the loop, not from one of its callbacks."
+  (check-type promise (or function blackbird:promise))
+  (flet ((drive () (%await-bound promise timeout token)))
+    (if *event-loop*
+        (drive)
+        (%call-with-fresh-loop (%implicit-backend) #'drive))))
+
 (defun gather (&rest promises)
   "Promise of the values of PROMISES, in argument order (asyncio.gather).
    It rejects with the first rejection; the other promises keep running. A
    non-promise argument stands for its own value. (await (gather a b c))."
   (blackbird:all promises))
 
-(defun run-promise (thunk &key (backend *event-backend*) timeout)
-  "Run a promise to completion from synchronous code (asyncio.run).
-
-   Makes a fresh loop on BACKEND (default *EVENT-BACKEND*), binds
-   *EVENT-BACKEND* / *EVENT-LOOP* around THUNK, AWAITs the promise THUNK
-   returns (a non-promise value is returned as it is) and closes the loop,
-   pending handles included, even on a non-local exit. Returns the promise's
-   value(s); TIMEOUT is AWAIT's."
+(defun run-promise (thunk &key (backend nil backend-p) timeout)
+  "Call THUNK with a fresh loop and close it on every exit.
+   BACKEND defaults to *EVENT-BACKEND* or the registered default backend.
+   Bind *EVENT-BACKEND* and *EVENT-LOOP* around THUNK. If it returns a
+   promise, AWAIT it with TIMEOUT. Otherwise return all values as they are."
   (check-type thunk function)
-  (unless backend
-    (error 'event-error
-           :message "run-promise: pass :backend or bind *event-backend*"))
-  (let ((loop (make-event-loop backend)))
-    (unwind-protect
-        (with-event-backend (backend)
-          (with-event-loop-var (loop)
-            (let ((result (multiple-value-list (funcall thunk))))
-              (if (typep (first result) 'blackbird:promise)
-                  (await (first result) :timeout timeout)
-                  (values-list result)))))
-      (close-event-loop backend loop))))
+  (%call-with-fresh-loop
+   (if backend-p backend (%implicit-backend))
+   (lambda ()
+     (let ((result (multiple-value-list (funcall thunk))))
+       (if (typep (first result) 'blackbird:promise)
+           (await (first result) :timeout timeout)
+           (values-list result))))))
 
 (defun link-cancel-token (promise token)
   "Cancel PROMISE (CANCEL-PROMISE, with the token's reason) when TOKEN is
