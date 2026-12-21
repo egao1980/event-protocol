@@ -1,5 +1,5 @@
 (defsystem "event-protocol"
-  :version "0.8.0"
+  :version "0.8.1"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -30,7 +30,7 @@
 ;;; Shared Rove suite — backends set *TEST-BACKEND-MAKER* and call (rove:run this).
 (defsystem "event-protocol/conformance"
   :description "Backend-agnostic event-protocol conformance suite (Rove)"
-  :depends-on ("event-protocol" "event-protocol/promises" "rove")
+  :depends-on ("event-protocol" "event-protocol/promises" "rove" "rove-fixtures")
   :pathname "tests/conformance"
   :serial t
   :components ((:file "package")
@@ -57,7 +57,7 @@
   :in-order-to ((test-op (test-op "event-protocol/promises/tests"))))
 
 (defsystem "event-protocol/promises/tests"
-  :depends-on ("event-protocol/promises" "concurrency-protocol" "rove")
+  :depends-on ("event-protocol/promises" "concurrency-protocol" "rove" "rove-fixtures")
   :pathname "tests/promises"
   :serial t
   :components ((:file "package")
