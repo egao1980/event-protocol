@@ -30,15 +30,15 @@
                      (t (sleep 0.001))))))
   loop)
 
-(defun call-with-hop-loop (fn)
-  "Run a HOP-LOOP on its own thread; call FN with backend, loop, thread."
+(deffixture hop-loop-fixture ()
+  "A HOP-LOOP running on its own thread; yields (LIST BACKEND LOOP THREAD)."
   (let* ((backend (make-instance 'hop-backend))
          (loop (make-event-loop backend))
          (thread (stack-concurrency:make-thread (lambda () (run backend loop :stop-when-idle nil))
                                                 :name "hop-loop")))
-    (unwind-protect (funcall fn backend loop thread)
-      (wake-call backend loop (lambda () (stop backend loop)))
-      (stack-concurrency:join-thread thread))))
+    (yield (list backend loop thread))
+    (wake-call backend loop (lambda () (stop backend loop)))
+    (stack-concurrency:join-thread thread)))
 
 (defun start-threads (n fn)
   "N threads calling FN with their index; returns them."
@@ -138,15 +138,15 @@
           (ok (equal seen (list 7 thread))))))))
 
 (deftest make-promise-loop-hop
-  (call-with-hop-loop
-   (lambda (backend loop thread)
-     (multiple-value-bind (p resolve) (make-promise :loop loop :backend backend)
-       (multiple-value-bind (seen done) (make-promise)
-         (blackbird:attach p (lambda (v) (funcall done (list v (stack-concurrency:current-thread)))))
-         (stack-concurrency:join-thread (stack-concurrency:make-thread (lambda () (funcall resolve :hop))))
-         (ok (eq (promise-state p) :resolved) "state flips before delivery")
-         (ok (equal (wait-promise seen :timeout 10) (list :hop thread))
-             "callback ran on the loop thread"))))))
+  (with-fixture (hop hop-loop-fixture)
+    (destructuring-bind (backend loop thread) hop
+      (multiple-value-bind (p resolve) (make-promise :loop loop :backend backend)
+        (multiple-value-bind (seen done) (make-promise)
+          (blackbird:attach p (lambda (v) (funcall done (list v (stack-concurrency:current-thread)))))
+          (stack-concurrency:join-thread (stack-concurrency:make-thread (lambda () (funcall resolve :hop))))
+          (ok (eq (promise-state p) :resolved) "state flips before delivery")
+          (ok (equal (wait-promise seen :timeout 10) (list :hop thread))
+              "callback ran on the loop thread"))))))
 
 (deftest make-promise-token-link
   (let ((token (make-cancel-token))
@@ -163,19 +163,19 @@
         "a canceled token rejects at once")))
 
 (deftest request-cancel-on-loop-from-another-thread
-  (call-with-hop-loop
-   (lambda (backend loop thread)
-     (declare (ignore thread))
-     (let ((token (make-cancel-token)))
-       (multiple-value-bind (p) (make-promise :loop loop :backend backend :token token)
-         (stack-concurrency:join-thread
-          (stack-concurrency:make-thread
-           (lambda ()
-             (request-cancel-on-loop token loop :backend backend
-                                                :reason (make-condition 'event-canceled
-                                                                        :message "from python")))))
-         (ok (signals (wait-promise p :timeout 10) 'event-canceled))
-         (ok (cancel-token-canceled-p token)))))))
+  (with-fixture (hop hop-loop-fixture)
+    (destructuring-bind (backend loop thread) hop
+      (declare (ignore thread))
+      (let ((token (make-cancel-token)))
+        (multiple-value-bind (p) (make-promise :loop loop :backend backend :token token)
+          (stack-concurrency:join-thread
+           (stack-concurrency:make-thread
+            (lambda ()
+              (request-cancel-on-loop token loop :backend backend
+                                                 :reason (make-condition 'event-canceled
+                                                                         :message "from python")))))
+          (ok (signals (wait-promise p :timeout 10) 'event-canceled))
+          (ok (cancel-token-canceled-p token)))))))
 
 (deftest wait-promise-on-blackbird-promise
   (let ((done (blackbird-base:make-promise)))
@@ -188,15 +188,15 @@
     (ok (eq (promise-state failed) :rejected))
     (ok (signals (wait-promise failed) 'event-error)))
   (ok (eq (promise-state (blackbird-base:make-promise)) :pending))
-  (call-with-hop-loop
-   (lambda (backend loop thread)
-     (declare (ignore thread))
-     (let ((p (blackbird-base:make-promise)))
-       ;; Settled on the loop, later; attached on the loop through :LOOP.
-       (wake-call backend loop (lambda ()
-                                 (wake-call backend loop
-                                            (lambda () (blackbird-base:finish p :on-loop)))))
-       (ok (eq (wait-promise p :loop loop :backend backend :timeout 10) :on-loop))))))
+  (with-fixture (hop hop-loop-fixture)
+    (destructuring-bind (backend loop thread) hop
+      (declare (ignore thread))
+      (let ((p (blackbird-base:make-promise)))
+        ;; Settled on the loop, later; attached on the loop through :LOOP.
+        (wake-call backend loop (lambda ()
+                                  (wake-call backend loop
+                                             (lambda () (blackbird-base:finish p :on-loop)))))
+        (ok (eq (wait-promise p :loop loop :backend backend :timeout 10) :on-loop))))))
 
 (deftest make-promise-stress
   (let* ((n 2000)
@@ -285,13 +285,13 @@
     (ok ok "20 observers, 20 calls, every round")))
 
 (deftest on-settled-plain-promise-through-loop
-  (call-with-hop-loop
-   (lambda (backend loop thread)
-     (let ((p (blackbird-base:make-promise)))
-       (multiple-value-bind (done resolve-done) (make-promise)
-         (on-settled p (lambda (state result)
-                         (funcall resolve-done (list state result (stack-concurrency:current-thread))))
-                     :loop loop :backend backend)
-         (wake-call backend loop (lambda () (blackbird-base:finish p :x)))
-         (ok (equal (wait-promise done :timeout 5) (list :resolved '(:x) thread))
-             "attached and delivered on the loop thread"))))))
+  (with-fixture (hop hop-loop-fixture)
+    (destructuring-bind (backend loop thread) hop
+      (let ((p (blackbird-base:make-promise)))
+        (multiple-value-bind (done resolve-done) (make-promise)
+          (on-settled p (lambda (state result)
+                          (funcall resolve-done (list state result (stack-concurrency:current-thread))))
+                      :loop loop :backend backend)
+          (wake-call backend loop (lambda () (blackbird-base:finish p :x)))
+          (ok (equal (wait-promise done :timeout 5) (list :resolved '(:x) thread))
+              "attached and delivered on the loop thread"))))))

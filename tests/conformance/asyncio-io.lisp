@@ -38,20 +38,21 @@
         (multiple-value-bind (read-fd write-fd) (%unix-pipe)
           (unless read-fd (error "unix-pipe failed"))
           (unwind-protect
-               (with-test-loop (backend loop)
-                 (setf io-handle
-                       (register-io
-                        backend loop read-fd :read
-                        (lambda (status &optional code)
-                          (declare (ignore code))
-                          (push status seen)
-                          (when io-handle (cancel backend io-handle))
-                          (when watchdog (cancel backend watchdog))
-                          (stop backend loop))))
-                 (%write-byte write-fd 65)
-                 (setf watchdog
-                       (sleep* backend loop 0.5 :callback (lambda () (stop backend loop))))
-                 (run backend loop :stop-when-idle t))
+               (with-fixtures ((backend test-backend) (loop test-loop))
+                 (with-event-backend (backend)
+                   (setf io-handle
+                         (register-io
+                          backend loop read-fd :read
+                          (lambda (status &optional code)
+                            (declare (ignore code))
+                            (push status seen)
+                            (when io-handle (cancel backend io-handle))
+                            (when watchdog (cancel backend watchdog))
+                            (stop backend loop))))
+                   (%write-byte write-fd 65)
+                   (setf watchdog
+                         (sleep* backend loop 0.5 :callback (lambda () (stop backend loop))))
+                   (run backend loop :stop-when-idle t)))
             (%close-fd read-fd)
             (%close-fd write-fd)))
         (ok (member :ok seen)))))
@@ -64,15 +65,16 @@
         (multiple-value-bind (read-fd write-fd) (%unix-pipe)
           (unless read-fd (error "unix-pipe failed"))
           (unwind-protect
-               (with-test-loop (backend loop)
-                 (setf io-handle
-                       (register-io backend loop read-fd :read
-                                    (lambda (status &optional code)
-                                      (declare (ignore code))
-                                      (push status seen))))
-                 (cancel backend io-handle)
-                 (sleep* backend loop 0.05 :callback (lambda ()))
-                 (run backend loop :stop-when-idle t))
+               (with-fixtures ((backend test-backend) (loop test-loop))
+                 (with-event-backend (backend)
+                   (setf io-handle
+                         (register-io backend loop read-fd :read
+                                      (lambda (status &optional code)
+                                        (declare (ignore code))
+                                        (push status seen))))
+                   (cancel backend io-handle)
+                   (sleep* backend loop 0.05 :callback (lambda ()))
+                   (run backend loop :stop-when-idle t)))
             (%close-fd read-fd)
             (%close-fd write-fd)))
         (ok (null seen))
@@ -86,19 +88,20 @@
         (multiple-value-bind (read-fd write-fd) (%unix-pipe)
           (unless read-fd (error "unix-pipe failed"))
           (unwind-protect
-               (with-test-loop (backend loop)
-                 (setf io-handle
-                       (register-io
-                        backend loop write-fd :write
-                        (lambda (status &optional code)
-                          (declare (ignore code))
-                          (push status seen)
-                          (when io-handle (cancel backend io-handle))
-                          (when watchdog (cancel backend watchdog))
-                          (stop backend loop))))
-                 (setf watchdog
-                       (sleep* backend loop 0.5 :callback (lambda () (stop backend loop))))
-                 (run backend loop :stop-when-idle t))
+               (with-fixtures ((backend test-backend) (loop test-loop))
+                 (with-event-backend (backend)
+                   (setf io-handle
+                         (register-io
+                          backend loop write-fd :write
+                          (lambda (status &optional code)
+                            (declare (ignore code))
+                            (push status seen)
+                            (when io-handle (cancel backend io-handle))
+                            (when watchdog (cancel backend watchdog))
+                            (stop backend loop))))
+                   (setf watchdog
+                         (sleep* backend loop 0.5 :callback (lambda () (stop backend loop))))
+                   (run backend loop :stop-when-idle t)))
             (%close-fd read-fd)
             (%close-fd write-fd)))
         (ok (member :ok seen)))))
@@ -111,27 +114,28 @@
         (multiple-value-bind (read-fd write-fd) (%unix-pipe)
           (unless read-fd (error "unix-pipe failed"))
           (unwind-protect
-               (with-test-loop (backend loop)
-                 (setf io-handle
-                       (register-io
-                        backend loop read-fd :write
-                        (lambda (status &optional code)
-                          (declare (ignore status code))
-                          (push :unexpected seen)
-                          (stop backend loop))))
-                 (update-io backend io-handle :none)
-                 (update-io backend io-handle :read
-                            :callback
-                            (lambda (status &optional code)
-                              (declare (ignore code))
-                              (push status seen)
-                              (when io-handle (cancel backend io-handle))
-                              (when watchdog (cancel backend watchdog))
-                              (stop backend loop)))
-                 (%write-byte write-fd 66)
-                 (setf watchdog
-                       (sleep* backend loop 0.5 :callback (lambda () (stop backend loop))))
-                 (run backend loop :stop-when-idle t))
+               (with-fixtures ((backend test-backend) (loop test-loop))
+                 (with-event-backend (backend)
+                   (setf io-handle
+                         (register-io
+                          backend loop read-fd :write
+                          (lambda (status &optional code)
+                            (declare (ignore status code))
+                            (push :unexpected seen)
+                            (stop backend loop))))
+                   (update-io backend io-handle :none)
+                   (update-io backend io-handle :read
+                              :callback
+                              (lambda (status &optional code)
+                                (declare (ignore code))
+                                (push status seen)
+                                (when io-handle (cancel backend io-handle))
+                                (when watchdog (cancel backend watchdog))
+                                (stop backend loop)))
+                   (%write-byte write-fd 66)
+                   (setf watchdog
+                         (sleep* backend loop 0.5 :callback (lambda () (stop backend loop))))
+                   (run backend loop :stop-when-idle t)))
             (%close-fd read-fd)
             (%close-fd write-fd)))
         (ok (member :ok seen))

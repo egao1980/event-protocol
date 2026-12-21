@@ -70,10 +70,11 @@
           :canceled (sort (copy-list (tg-log-canceled log)) #'string<))))
 
 (defmacro with-tg-loop ((backend loop) &body body)
-  `(with-test-loop (,backend ,loop)
+  `(with-fixtures ((,backend test-backend) (,loop test-loop))
      (declare (ignorable ,backend))
-     (with-event-loop-var (,loop)
-       ,@body)))
+     (with-event-backend (,backend)
+       (with-event-loop-var (,loop)
+         ,@body))))
 
 (defun tg-check (scenario actual)
   (let ((gold (tg-gold scenario)))
