@@ -17,7 +17,7 @@
                         "event-protocol/promises"))))
 
 (defsystem "event-protocol/tests"
-  :depends-on ("event-protocol" "rove")
+  :depends-on ("event-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -30,7 +30,7 @@
 ;;; Shared Rove suite — backends set *TEST-BACKEND-MAKER* and call (rove:run this).
 (defsystem "event-protocol/conformance"
   :description "Backend-agnostic event-protocol conformance suite (Rove)"
-  :depends-on ("event-protocol" "event-protocol/promises" "rove" "rove-fixtures")
+  :depends-on ("event-protocol" "event-protocol/promises" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests/conformance"
   :serial t
   :components ((:file "package")
@@ -57,7 +57,7 @@
   :in-order-to ((test-op (test-op "event-protocol/promises/tests"))))
 
 (defsystem "event-protocol/promises/tests"
-  :depends-on ("event-protocol/promises" "concurrency-protocol" "rove" "rove-fixtures")
+  :depends-on ("event-protocol/promises" "concurrency-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests/promises"
   :serial t
   :components ((:file "package")
