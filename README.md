@@ -159,10 +159,31 @@ Provenance: [`tests/conformance/PROVENANCE.md`](tests/conformance/PROVENANCE.md)
 `stop` on a loop that is not running is kept (0.7.3): the next `run` returns at
 once and uses it up, as libuv's `uv_stop`. Conformance test `stop-before-run`.
 
+## When a default `run` returns
+
+`run` with `:stop-when-idle t` (the default) returns on `stop` or when the loop
+is idle. These are work (0.9.0,
+[#54](https://github.com/egao1980/event-protocol/issues/54)):
+
+- a deferred function, timer or IO handle that is not canceled;
+- a queued `wake-call`;
+- a `submit` task, until its thunk has finished and its callback has run. A
+  thunk without a callback, or one that signals, counts until it is done.
+  Work submitted from a callback counts too.
+
+A `submit` thunk that never returns keeps a default `run` going, and so does an
+`:executor` that drops a task it took. The way out is `stop`: it does not wait
+for outstanding work, and a callback that comes later is kept for the next
+`run`. With `:stop-when-idle nil` only `stop` ends `run`.
+
+`submit`'s default method does the counting; a backend asks
+`(submitted-work-p loop)` in its idle check, before it looks at its wake queue.
+Conformance tests: `tests/conformance/idle.lisp`.
+
 ## Adding backend C later
 
 1. New repo `event-backend-<name>` depending on `event-protocol` (+ natives/overlays as needed).
-2. Implement the generics on an `event-backend` subclass (`run` / `defer` / `sleep*` / `cancel` / `register-io` / `wake` / `wake-call`). `submit` default method is hop-back only (`:executor` a function of one thunk). The default hop-off runner is a backend choice — typically a per-loop [`cl-stack-executors`](https://github.com/egao1980/cl-stack-executors) thread pool. Do not put a pool in this repo; do not specialize libuv onto `uv_queue_work` for blocking I/O.
+2. Implement the generics on an `event-backend` subclass (`run` / `defer` / `sleep*` / `cancel` / `register-io` / `wake` / `wake-call`). `submit` default method is hop-back only (`:executor` a function of one thunk). The default hop-off runner is a backend choice — typically a per-loop [`cl-stack-executors`](https://github.com/egao1980/cl-stack-executors) thread pool. It also counts the task: call the next method, and check `submitted-work-p` in `run`. Do not put a pool in this repo; do not specialize libuv onto `uv_queue_work` for blocking I/O.
 3. Test system sets `event-protocol/conformance:*test-backend-maker*` to a zero-arg thunk that returns a fresh backend, then `(asdf:test-system …)` / `rove:run` of `event-protocol/conformance`.
 4. CI: pull `event-protocol` from `ghcr.io/egao1980/cl-systems` via cl-repo (OCI includes `event-protocol/conformance`). Install natives / overlays, run conformance. Optional OCI publish via cl-repository reusable workflow (`native-<os>-<arch>` artifacts; nested `lib/` + `grovel/` when shipping `cffi-grovel-output`).
 5. Document the system in the cl-stack event brief; do **not** add a plugin registry.

@@ -150,6 +150,24 @@
     (ok ran)
     (ok (equal seen '(:ok)))))
 
+(deftest submitted-work-counts-until-the-task-is-done
+  (let* ((backend (make-instance 'null-backend))
+         (loop (make-event-loop backend))
+         (tasks '()))
+    (flet ((keep (task) (push task tasks)))
+      (ok (not (submitted-work-p loop)))
+      (submit backend loop (lambda ()) :executor #'keep)
+      (submit backend loop (lambda ()) :executor #'keep)
+      (funcall (first tasks))
+      (ok (submitted-work-p loop) "one of two done")
+      (funcall (first tasks))
+      (ok (submitted-work-p loop) "a task run twice counts once")
+      (catch 'out
+        (submit backend loop (lambda () (throw 'out nil))
+                :executor (lambda (task) (funcall task))))
+      (funcall (second tasks))
+      (ok (not (submitted-work-p loop)) "both done, also the one that was thrown out of"))))
+
 (deftest close-event-loop-default-noop
   "A backend with nothing native to release inherits a no-op CLOSE-EVENT-LOOP."
   (let* ((backend (make-instance 'null-backend))

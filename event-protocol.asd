@@ -1,9 +1,9 @@
 (defsystem "event-protocol"
-  :version "0.8.1"
+  :version "0.9.0"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ()
+  :depends-on ((:version "atomic-protocol" "0.2.0"))
 
   :serial t
   :pathname "src"
@@ -39,6 +39,7 @@
                (:file "asyncio-io")
                (:file "wake-thread")
                (:file "submit")
+               (:file "idle")
                (:file "libuv-loop")
                (:file "task-group")
                (:static-file "gold/task-group-gold.sexp")
