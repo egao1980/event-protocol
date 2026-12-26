@@ -180,6 +180,16 @@ for outstanding work, and a callback that comes later is kept for the next
 `(submitted-work-p loop)` in its idle check, before it looks at its wake queue.
 Conformance tests: `tests/conformance/idle.lisp`.
 
+## When `wake-call` signals
+
+`wake-call` signals `event-loop-error` when the loop is closed, and only when
+the function was not queued (0.9.1,
+[#56](https://github.com/egao1980/event-protocol/issues/56)). A normal return
+means it was queued: it may have run by then, and the loop may even be closed.
+A queued function that has not run when the loop is closed is dropped. A backend
+therefore checks the loop, queues and wakes under one lock that closing takes too.
+Conformance tests: `tests/conformance/wake-thread.lisp`.
+
 ## Adding backend C later
 
 1. New repo `event-backend-<name>` depending on `event-protocol` (+ natives/overlays as needed).
