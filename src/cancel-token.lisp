@@ -2,8 +2,9 @@
 
 ;;; Cancel tokens (#32): carry cancellation through a call tree.
 ;;; Node AbortController / AbortSignal, .NET CancellationToken, Go context.
-;;; A token is loop-confined like the loop's own handles: cancel it from
-;;; another thread with REQUEST-CANCEL-ON-LOOP (a WAKE-CALL).
+;;; ON-CANCEL, REMOVE-ON-CANCEL, CHECK-CANCEL and the readers work from any
+;;; thread (#53). REQUEST-CANCEL runs the callbacks on its caller's thread, so
+;;; it belongs on the loop's: from another thread use REQUEST-CANCEL-ON-LOOP.
 
 (define-condition event-timeout (event-canceled)
   ((seconds :initarg :seconds :reader event-timeout-seconds :initform nil))
@@ -12,11 +13,10 @@ MAKE-CANCEL-TOKEN :TIMEOUT). An EVENT-CANCELED, so code that handles
 cancellation handles deadlines too (AbortSignal.timeout)."))
 
 (defclass cancel-token ()
-  ((canceled :initform nil :reader cancel-token-canceled-p)
-   (reason :initform nil :reader cancel-token-reason
-           :documentation "Condition the token was canceled with, or NIL.")
-   (callbacks :initform '() :accessor %token-callbacks
-              :documentation "Registrations (a cons whose car is the function), newest first.")
+  ((state :initform (stack-atomic:make-atomic-reference :value '()) :reader %token-state
+          :documentation "Live: the list of registrations, newest first.
+Canceled: the reason, a condition. One cell, so a thread that registers
+either gets on the list the cancel takes or sees the reason.")
    (parent :initform nil :accessor %token-parent
            :documentation "(parent-token . registration) while linked.")
    (timer :initform nil :accessor %token-timer
@@ -27,17 +27,42 @@ stops when it is canceled; CHECK-CANCEL signals the reason."))
 
 (defun cancel-token-p (x) (typep x 'cancel-token))
 
-(defun %run-cancel-callbacks (fns reason)
-  "Run every callback, then propagate the first error without replacing it."
+(defun cancel-token-reason (token)
+  "Condition TOKEN was canceled with, or NIL. Works from any thread."
+  (let ((state (stack-atomic:atomic-reference-value (%token-state token))))
+    (if (listp state) nil state)))
+
+(defun cancel-token-canceled-p (token)
+  "True once TOKEN is canceled; its reason is set by then. Works from any thread."
+  (and (cancel-token-reason token) t))
+
+(defstruct (%registration (:constructor %make-registration (function)))
+  (function nil :type function :read-only t)
+  ;; Set by the first of running and removing it.
+  (claimed (stack-atomic:make-atomic-flag) :read-only t))
+
+(defun %claim (registration)
+  (not (stack-atomic:atomic-flag-test-and-set (%registration-claimed registration))))
+
+(defun %run-cancel-callbacks (registrations reason)
+  "Run every callback not removed, then propagate the first error without
+replacing it. A callback that exits non-locally does not stop the rest."
   (let ((first-error nil))
-    (labels ((run-rest (pending)
-               (when pending
+    (labels ((run-one (registration)
+               (handler-case
+                   (when (%claim registration)
+                     (funcall (%registration-function registration) reason))
+                 (error (condition)
+                   (unless first-error (setf first-error condition)))))
+             (run-all ()
+               (let ((finished nil))
                  (unwind-protect
-                      (handler-case (funcall (first pending) reason)
-                        (error (condition)
-                          (unless first-error (setf first-error condition))))
-                   (run-rest (rest pending))))))
-      (run-rest fns))
+                      (progn
+                        (loop while registrations
+                              do (run-one (pop registrations)))
+                        (setf finished t))
+                   (unless finished (run-all))))))
+      (run-all))
     (when first-error (error first-error))))
 
 (defun %disarm (token)
@@ -51,41 +76,56 @@ stops when it is canceled; CHECK-CANCEL signals the reason."))
 
 (defun request-cancel (token &optional reason)
   "Cancel TOKEN with REASON (a condition; default an EVENT-CANCELED) and run
-   its ON-CANCEL callbacks in registration order, once. A token already
-   canceled keeps its first reason. Every callback runs even when one
-   signals; the first error then reaches the caller. Returns TOKEN."
+   its ON-CANCEL callbacks in registration order, once, on this thread. A
+   token already canceled keeps its first reason. Every callback runs even
+   when one signals; the first error then reaches the caller. Returns TOKEN."
   (check-type token cancel-token)
   (unless (cancel-token-canceled-p token)
-    (let ((reason (or reason
-                      (make-condition 'event-canceled :message "canceled"))))
+    (let* ((reason (or reason
+                       (make-condition 'event-canceled :message "canceled")))
+           (cell (%token-state token)))
       (check-type reason condition)
-      (setf (slot-value token 'canceled) t
-            (slot-value token 'reason) reason)
-      (%disarm token)
-      (%run-cancel-callbacks
-       (mapcar #'car (reverse (shiftf (%token-callbacks token) '())))
-       reason)))
+      (loop for state = (stack-atomic:atomic-reference-value cell)
+            while (listp state)
+            when (stack-atomic:atomic-reference-compare-and-set cell state reason)
+              do (%disarm token)
+                 (%run-cancel-callbacks (reverse state) reason)
+                 (return))))
   token)
 
 (defun on-cancel (token function)
-  "Call FUNCTION with the reason when TOKEN is canceled. Returns a
-   registration for REMOVE-ON-CANCEL. On a canceled token FUNCTION runs now
-   and the result is NIL."
+  "Call FUNCTION with the reason when TOKEN is canceled, once. Returns a
+   registration for REMOVE-ON-CANCEL. On a canceled token FUNCTION runs now,
+   on this thread, and the result is NIL.
+
+   Works from any thread. FUNCTION runs on the thread that cancels, normally
+   the loop's: one registered by a worker may only do what is safe from there,
+   such as shutting down the socket the worker is blocked on."
   (check-type token cancel-token)
   (check-type function function)
-  (if (cancel-token-canceled-p token)
-      (progn (funcall function (cancel-token-reason token)) nil)
-      (let ((registration (list function)))
-        (push registration (%token-callbacks token))
-        registration)))
+  (let ((cell (%token-state token))
+        (registration (%make-registration function)))
+    (loop
+      (let ((state (stack-atomic:atomic-reference-value cell)))
+        (cond ((not (listp state))
+               (funcall function state)
+               (return nil))
+              ((stack-atomic:atomic-reference-compare-and-set
+                cell state (cons registration state))
+               (return registration)))))))
 
 (defun remove-on-cancel (token registration)
-  "Drop REGISTRATION (from ON-CANCEL) from TOKEN. NIL is ignored."
+  "Drop REGISTRATION (from ON-CANCEL) from TOKEN. True when that stopped its
+   function: it has not run and never will. NIL when the function has run, is
+   running on another thread, or was removed before. A NIL REGISTRATION is
+   ignored. Works from any thread and does not wait for a running function."
   (check-type token cancel-token)
-  (when registration
-    (setf (%token-callbacks token)
-          (delete registration (%token-callbacks token) :test #'eq)))
-  token)
+  (when (and registration (%claim registration))
+    (stack-atomic:atomic-reference-update
+     (%token-state token)
+     (lambda (state)
+       (if (listp state) (remove registration state :test #'eq) state)))
+    t))
 
 (defun check-cancel (token)
   "Signal TOKEN's reason when it is canceled (AbortSignal.throwIfAborted);

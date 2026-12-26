@@ -67,6 +67,14 @@
     (request-cancel token)
     (ok (equal '(3 2 1) seen))))
 
+(deftest callback-exit-still-runs-the-rest
+  (let ((token (make-cancel-token)) (seen '()))
+    (ok (eq :out (catch 'out
+                   (on-cancel token (lambda (r) (declare (ignore r)) (push 1 seen) (throw 'out :out)))
+                   (on-cancel token (lambda (r) (declare (ignore r)) (push 2 seen)))
+                   (request-cancel token))))
+    (ok (equal '(2 1) seen))))
+
 (deftest parent-cancels-child-with-its-reason
   (let* ((parent (make-cancel-token))
          (child (make-cancel-token :parent parent))

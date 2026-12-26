@@ -1,5 +1,5 @@
 (defsystem "event-protocol"
-  :version "0.9.1"
+  :version "0.10.0"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -17,15 +17,17 @@
                         "event-protocol/promises"))))
 
 (defsystem "event-protocol/tests"
-  :depends-on ("event-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
+  :depends-on ("event-protocol" (:version "concurrency-protocol" "0.1.0")
+               (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
                (:file "protocol-test")
-               (:file "cancel-token-test"))
+               (:file "cancel-token-test")
+               (:file "cancel-threads-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))
 
 ;;; Shared Rove suite — backends set *TEST-BACKEND-MAKER* and call (rove:run this).
 (defsystem "event-protocol/conformance"

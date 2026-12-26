@@ -126,11 +126,15 @@ Java `StructuredTaskScope`, Node `AbortController` are the models.
 ;; first failure cancels the other children, then signals TASK-GROUP-ERROR
 ```
 
-- Core (`event-protocol`, no deps): `cancel-token`, `make-cancel-token`,
+- Core (`event-protocol`, needs only atomic-protocol): `cancel-token`, `make-cancel-token`,
   `request-cancel`, `on-cancel`, `remove-on-cancel`, `check-cancel`,
   `cancel-after`, `close-cancel-token`, condition `event-timeout` (an
-  `event-canceled`). Tokens are loop-confined: from another thread,
-  `(request-cancel-on-loop tok loop :backend b)` (a `wake-call`).
+  `event-canceled`).
+- Threads (0.10.0, [#53](https://github.com/egao1980/event-protocol/issues/53)):
+  `on-cancel`, `remove-on-cancel`, `check-cancel`, `cancel-token-canceled-p` and
+  `cancel-token-reason` work from any thread. `request-cancel` runs the callbacks
+  on its caller's thread, so it belongs on the loop's: from another thread,
+  `(request-cancel-on-loop tok loop :backend b)` (a `wake-call`). See below.
 - Promises: `:token` on `defer-promise`, `sleep-promise`, `submit-promise`,
   `await`; `link-cancel-token`; `cancel-promise` takes a reason.
 - Groups: children start on the next tick, in spawn order. Each child gets
@@ -144,6 +148,28 @@ Java `StructuredTaskScope`, Node `AbortController` are the models.
   the conformance suite replays each scenario on the backend under test.
 - Cancellation is cooperative: a child that ignores its token is still
   rejected when the group cancels, but its work runs on.
+
+### A worker blocked in a call
+
+The worker registers its own way out and needs only the token, no loop:
+
+```lisp
+(let ((reg (on-cancel tok (lambda (reason)
+                            (declare (ignore reason))
+                            (shut-down socket)))))        ; wakes the blocked read
+  (unwind-protect (progn (read-sequence buffer stream)
+                         (check-cancel tok))
+    (remove-on-cancel tok reg)))
+```
+
+- The function runs once, on the thread that cancels (normally the loop's), so
+  it may only do what is safe from there. On a token that is already canceled it
+  runs at once on the registering thread, and `on-cancel` returns NIL.
+- `remove-on-cancel` returns true when the function has not run and never will.
+  NIL: it ran, is running on another thread, or was removed before. It does not
+  wait for a running function. .NET: `CancellationTokenRegistration.Unregister`.
+- `make-cancel-token`, `cancel-after` and `close-cancel-token` stay on the loop's
+  thread: they touch its timers.
 
 ## Load / test
 
