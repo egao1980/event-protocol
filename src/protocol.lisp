@@ -162,7 +162,12 @@ re-register-io on the same FD races with async close (libuv UV_EEXIST).")
 
 (defgeneric wake-call (backend loop function)
   (:documentation "Enqueue FUNCTION on LOOP and wake it (thread-safe).
-asyncio call_soon_threadsafe. FUNCTION runs on the loop thread.")
+asyncio call_soon_threadsafe. FUNCTION runs on the loop thread.
+
+Signals EVENT-LOOP-ERROR when LOOP is closed, and only when FUNCTION was not
+queued: a caller that sees the error knows FUNCTION will not run. A normal
+return means it was queued. It may have run by then, and LOOP may even be
+closed. A queued FUNCTION that has not run when LOOP is closed is dropped.")
   (:method ((backend event-backend) loop function)
     (declare (ignore loop function))
     (%unsupported backend 'wake-call)))
