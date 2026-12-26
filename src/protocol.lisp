@@ -9,9 +9,21 @@
 (defun event-backend-p (x) (typep x 'event-backend))
 
 (defclass event-loop ()
-  ((backend :initarg :backend :reader event-loop-backend :type event-backend)))
+  ((backend :initarg :backend :reader event-loop-backend :type event-backend)
+   ;; SUBMIT tasks not finished yet (#54), see SUBMITTED-WORK-P.
+   (submitted :initform (stack-atomic:make-atomic-integer) :reader %submitted)))
 
 (defun event-loop-p (x) (typep x 'event-loop))
+
+(defun submitted-work-p (loop)
+  "True while a SUBMIT task of LOOP has not finished. For the idle check of a
+backend's RUN. A finished task has queued its callback with WAKE-CALL already,
+so look here first and at the wake queue second: the other way round can miss
+a callback. When the last task finishes, LOOP gets a WAKE.
+
+Only tasks that go through SUBMIT's default method count: a backend that
+specializes SUBMIT to supply an executor calls the next method."
+  (plusp (stack-atomic:atomic-integer-value (%submitted loop))))
 
 (defclass event-handle ()
   ((loop :initarg :loop :reader event-handle-loop)
@@ -60,7 +72,25 @@ process.")
     nil))
 
 (defgeneric run (backend loop &key stop-when-idle)
-  (:documentation "Enter the event loop until stopped or idle (when STOP-WHEN-IDLE)."))
+  (:documentation "Enter the event loop until STOP or, with STOP-WHEN-IDLE (the
+default), until LOOP is idle. With :STOP-WHEN-IDLE NIL only STOP ends it.
+
+LOOP is idle when nothing is left that can call back on it. These are work:
+
+- a function given to DEFER, a SLEEP* timer or a REGISTER-IO handle, not canceled;
+- a function queued by WAKE-CALL that has not run;
+- a SUBMIT task: until its thunk has finished, normally or by an error, and the
+  callback or error callback has run. A thunk without a callback counts too.
+
+Work added by a callback, another SUBMIT included, counts like any other.
+
+A SUBMIT thunk that never returns therefore keeps a default RUN going, and so
+does an EXECUTOR that drops a task it took. That is intended. The way out is
+STOP: it does not wait for outstanding work. A thunk still running then runs
+on, and its callback stays queued for the next RUN of LOOP; CLOSE-EVENT-LOOP
+drops it.
+
+The conformance tests in idle.lisp check this."))
 
 (defgeneric stop (backend loop)
   (:documentation "Request loop exit after the current callback.
@@ -137,6 +167,32 @@ asyncio call_soon_threadsafe. FUNCTION runs on the loop thread.")
     (declare (ignore loop function))
     (%unsupported backend 'wake-call)))
 
+(defun %finish-submitted (backend loop)
+  "A task of LOOP is done. The last one wakes LOOP: a default RUN may be idle now."
+  (when (zerop (stack-atomic:atomic-integer-decf (%submitted loop)))
+    (handler-case (wake backend loop)
+      (event-loop-error () nil))))      ; closed meanwhile
+
+(defun %hop-off (backend loop executor task)
+  "Give TASK to EXECUTOR; it counts as work of LOOP until it has finished. The
+first of TASK starting and EXECUTOR exiting non-locally claims the one
+decrement: EXECUTOR may signal after it ran TASK, or handed it to a thread."
+  (let ((claimed (stack-atomic:make-atomic-flag))
+        (returned nil))
+    (flet ((claim () (not (stack-atomic:atomic-flag-test-and-set claimed))))
+      (stack-atomic:atomic-integer-incf (%submitted loop))
+      (unwind-protect
+           (progn
+             (funcall executor
+                      (lambda ()
+                        (let ((counted (claim)))
+                          (unwind-protect (funcall task)
+                            (when counted
+                              (%finish-submitted backend loop))))))
+             (setf returned t))
+        (when (and (not returned) (claim))
+          (%finish-submitted backend loop))))))
+
 (defgeneric submit (backend loop thunk &key callback error-callback executor)
   (:documentation "THUNK off LOOP's thread. CALLBACK/ERROR-CALLBACK on LOOP via WAKE-CALL.
 
@@ -145,7 +201,14 @@ Protocol default: EXECUTOR must be a function — hop-off, then hop-back via WAK
 NIL is unsupported here: backends specialize and supply their own default runner
 (typically a per-loop pool from cl-stack-executors, or any other thunk runner).
 submit does not name a pool type. Do not specialize libuv onto uv_queue_work
-for blocking I/O.")
+for blocking I/O.
+
+The task is work of LOOP until it has finished: a default RUN waits for it (see
+RUN, SUBMITTED-WORK-P), so EXECUTOR must run every task it takes. One that
+signals before the task started has refused it, and nothing is waited for.
+
+An error in THUNK goes to ERROR-CALLBACK; without one it is a warning on the
+thread that ran THUNK. Either way the task has finished.")
   (:method ((backend event-backend) loop thunk &key callback error-callback executor)
     (check-type thunk function)
     (when callback (check-type callback function))
@@ -153,16 +216,16 @@ for blocking I/O.")
     (unless executor
       (%unsupported backend 'submit loop))
     (check-type executor function)
-    (funcall executor
-             (lambda ()
-               (handler-case
-                   (let ((value (funcall thunk)))
-                     (when callback
-                       (wake-call backend loop (lambda () (funcall callback value)))))
-                 (error (e)
-                   (if error-callback
-                       (wake-call backend loop (lambda () (funcall error-callback e)))
-                       (warn "event-protocol submit: unhandled error: ~A" e))))))
+    (%hop-off backend loop executor
+              (lambda ()
+                (handler-case
+                    (let ((value (funcall thunk)))
+                      (when callback
+                        (wake-call backend loop (lambda () (funcall callback value)))))
+                  (error (e)
+                    (if error-callback
+                        (wake-call backend loop (lambda () (funcall error-callback e)))
+                        (warn "event-protocol submit: unhandled error: ~A" e))))))
     (values)))
 
 (defmethod make-event-loop :around ((backend event-backend) &key)

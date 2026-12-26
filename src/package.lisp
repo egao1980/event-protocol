@@ -32,6 +32,7 @@
    #:wake
    #:wake-call
    #:submit
+   #:submitted-work-p
    ;; cancel tokens
    #:cancel-token
    #:cancel-token-p
