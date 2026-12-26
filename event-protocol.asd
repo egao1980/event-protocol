@@ -11,7 +11,8 @@
                (:file "conditions")
                (:file "protocol")
                (:file "cancel-token"))
-  :in-order-to ((test-op (test-op "event-protocol/tests" "event-protocol/promises/tests")))
+  :in-order-to ((test-op (test-op "event-protocol/tests" "event-protocol/promises/tests"
+                                  "event-protocol/spec/tests")))
   :properties
   (:cl-repo (:provides ("event-protocol" "event-protocol/conformance"
                         "event-protocol/promises"))))
@@ -71,6 +72,28 @@
                (:file "retention-test")
                (:file "task-group-test")
                (:file "make-promise-test"))
+  :perform (test-op (o c)
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))
+
+;;; The task group as a formal model (#38); not published.
+(defsystem "event-protocol/spec"
+  :description "Task-group states as one DEFSPEC: CLOS class and Quint module"
+  :depends-on ((:version "spec-protocol" "0.2.1"))
+  :pathname "spec"
+  :serial t
+  :components ((:file "package")
+               (:file "task-group-spec")))
+
+(defsystem "event-protocol/spec/tests"
+  :depends-on ("event-protocol/spec" "event-protocol/promises"
+               (:version "spec-backend-quint" "0.2.1") "process-backend-uiop" "json-backend-jzon"
+               (:version "rove" "0.15.1"))
+  :pathname "tests/spec"
+  :serial t
+  :components ((:file "package")
+               (:file "group-driver")
+               (:file "model-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

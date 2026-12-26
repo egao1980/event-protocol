@@ -1,0 +1,3 @@
+*.itf.json text eol=lf
+*.qnt text eol=lf
+*.lisp text eol=lf

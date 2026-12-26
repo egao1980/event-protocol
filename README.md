@@ -171,10 +171,29 @@ The worker registers its own way out and needs only the token, no loop:
 - `make-cancel-token`, `cancel-after` and `close-cancel-token` stay on the loop's
   thread: they touch its timers.
 
+## Task groups as a formal model
+
+`event-protocol/spec` ([#38](https://github.com/egao1980/event-protocol/issues/38),
+in the repo, not published) is one
+[`defspec`](https://github.com/egao1980/spec-protocol) of the group's states:
+`spec/task-group-spec.lisp`, with its Quint text in `spec/TaskGroup.qnt`.
+
+- State: the group (running, canceling, done), whether the body still runs, each
+  child (queued, started, settled, failed, canceled), what the group has deferred
+  on the loop, and the outcome of its promise.
+- Invariants: a done group has no pending child; a failure ends the group on the
+  next tick at the latest; a canceling group has no pending child, so nothing was
+  spawned after the cancel; a queued child will start.
+- `event-protocol/spec/tests` replays traces on the real `task-group` and compares
+  every step: the conformance scenarios, 8 frozen traces, and 200 fresh ones when
+  `quint` is on `PATH`. With `JAVA_HOME` set, TLC checks every reachable state
+  (172 with three children).
+- After a change to the model: `(event-protocol/spec/tests:freeze-spec)`.
+
 ## Load / test
 
 ```bash
-cl-repo test        # event-protocol/tests + event-protocol/promises/tests
+cl-repo test        # event-protocol/tests + promises/tests + spec/tests
 ```
 
 Conformance suite: ASDF system `event-protocol/conformance` (0.5.0: needs
