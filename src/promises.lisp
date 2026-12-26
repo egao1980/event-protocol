@@ -312,8 +312,7 @@ WAIT-PROMISE blocks on its lock and condition variable."))
    RESOLVE / REJECT, or settle on the thread that attaches.
    ON-CANCEL: function of the reason; CANCEL-PROMISE calls it once while
    the promise is pending (after rejecting it).
-   TOKEN (a CANCEL-TOKEN) cancels it, as LINK-CANCEL-TOKEN. Tokens are
-   loop-confined: with TOKEN, give LOOP when settling from another thread."
+   TOKEN (a CANCEL-TOKEN) cancels it, as LINK-CANCEL-TOKEN."
   (when on-cancel (check-type on-cancel function))
   (when loop (setf backend (%require-backend backend)))
   (let* ((promise (make-instance 'shared-promise

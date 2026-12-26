@@ -126,11 +126,15 @@ Java `StructuredTaskScope`, Node `AbortController` are the models.
 ;; first failure cancels the other children, then signals TASK-GROUP-ERROR
 ```
 
-- Core (`event-protocol`, no deps): `cancel-token`, `make-cancel-token`,
+- Core (`event-protocol`, needs only atomic-protocol): `cancel-token`, `make-cancel-token`,
   `request-cancel`, `on-cancel`, `remove-on-cancel`, `check-cancel`,
   `cancel-after`, `close-cancel-token`, condition `event-timeout` (an
-  `event-canceled`). Tokens are loop-confined: from another thread,
-  `(request-cancel-on-loop tok loop :backend b)` (a `wake-call`).
+  `event-canceled`).
+- Threads (0.10.0, [#53](https://github.com/egao1980/event-protocol/issues/53)):
+  `on-cancel`, `remove-on-cancel`, `check-cancel`, `cancel-token-canceled-p` and
+  `cancel-token-reason` work from any thread. `request-cancel` runs the callbacks
+  on its caller's thread, so it belongs on the loop's: from another thread,
+  `(request-cancel-on-loop tok loop :backend b)` (a `wake-call`). See below.
 - Promises: `:token` on `defer-promise`, `sleep-promise`, `submit-promise`,
   `await`; `link-cancel-token`; `cancel-promise` takes a reason.
 - Groups: children start on the next tick, in spawn order. Each child gets
@@ -145,10 +149,51 @@ Java `StructuredTaskScope`, Node `AbortController` are the models.
 - Cancellation is cooperative: a child that ignores its token is still
   rejected when the group cancels, but its work runs on.
 
+### A worker blocked in a call
+
+The worker registers its own way out and needs only the token, no loop:
+
+```lisp
+(let ((reg (on-cancel tok (lambda (reason)
+                            (declare (ignore reason))
+                            (shut-down socket)))))        ; wakes the blocked read
+  (unwind-protect (progn (read-sequence buffer stream)
+                         (check-cancel tok))
+    (remove-on-cancel tok reg)))
+```
+
+- The function runs once, on the thread that cancels (normally the loop's), so
+  it may only do what is safe from there. On a token that is already canceled it
+  runs at once on the registering thread, and `on-cancel` returns NIL.
+- `remove-on-cancel` returns true when the function has not run and never will.
+  NIL: it ran, is running on another thread, or was removed before. It does not
+  wait for a running function. .NET: `CancellationTokenRegistration.Unregister`.
+- `make-cancel-token`, `cancel-after` and `close-cancel-token` stay on the loop's
+  thread: they touch its timers.
+
+## Task groups as a formal model
+
+`event-protocol/spec` ([#38](https://github.com/egao1980/event-protocol/issues/38),
+in the repo, not published) is one
+[`defspec`](https://github.com/egao1980/spec-protocol) of the group's states:
+`spec/task-group-spec.lisp`, with its Quint text in `spec/TaskGroup.qnt`.
+
+- State: the group (running, canceling, done), whether the body still runs, each
+  child (queued, started, settled, failed, canceled), what the group has deferred
+  on the loop, and the outcome of its promise.
+- Invariants: a done group has no pending child; a failure ends the group on the
+  next tick at the latest; a canceling group has no pending child, so nothing was
+  spawned after the cancel; a queued child will start.
+- `event-protocol/spec/tests` replays traces on the real `task-group` and compares
+  every step: the conformance scenarios, 8 frozen traces, and 200 fresh ones when
+  `quint` is on `PATH`. With `JAVA_HOME` set, TLC checks every reachable state
+  (172 with three children).
+- After a change to the model: `(event-protocol/spec/tests:freeze-spec)`.
+
 ## Load / test
 
 ```bash
-cl-repo test        # event-protocol/tests + event-protocol/promises/tests
+cl-repo test        # event-protocol/tests + promises/tests + spec/tests
 ```
 
 Conformance suite: ASDF system `event-protocol/conformance` (0.5.0: needs

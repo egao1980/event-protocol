@@ -1,5 +1,5 @@
 (defsystem "event-protocol"
-  :version "0.9.1"
+  :version "0.10.0"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -11,21 +11,24 @@
                (:file "conditions")
                (:file "protocol")
                (:file "cancel-token"))
-  :in-order-to ((test-op (test-op "event-protocol/tests" "event-protocol/promises/tests")))
+  :in-order-to ((test-op (test-op "event-protocol/tests" "event-protocol/promises/tests"
+                                  "event-protocol/spec/tests")))
   :properties
   (:cl-repo (:provides ("event-protocol" "event-protocol/conformance"
                         "event-protocol/promises"))))
 
 (defsystem "event-protocol/tests"
-  :depends-on ("event-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
+  :depends-on ("event-protocol" (:version "concurrency-protocol" "0.1.0")
+               (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
                (:file "protocol-test")
-               (:file "cancel-token-test"))
+               (:file "cancel-token-test")
+               (:file "cancel-threads-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))
 
 ;;; Shared Rove suite — backends set *TEST-BACKEND-MAKER* and call (rove:run this).
 (defsystem "event-protocol/conformance"
@@ -69,6 +72,28 @@
                (:file "retention-test")
                (:file "task-group-test")
                (:file "make-promise-test"))
+  :perform (test-op (o c)
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))
+
+;;; The task group as a formal model (#38); not published.
+(defsystem "event-protocol/spec"
+  :description "Task-group states as one DEFSPEC: CLOS class and Quint module"
+  :depends-on ((:version "spec-protocol" "0.2.1"))
+  :pathname "spec"
+  :serial t
+  :components ((:file "package")
+               (:file "task-group-spec")))
+
+(defsystem "event-protocol/spec/tests"
+  :depends-on ("event-protocol/spec" "event-protocol/promises"
+               (:version "spec-backend-quint" "0.2.1") "process-backend-uiop" "json-backend-jzon"
+               (:version "rove" "0.15.1"))
+  :pathname "tests/spec"
+  :serial t
+  :components ((:file "package")
+               (:file "group-driver")
+               (:file "model-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

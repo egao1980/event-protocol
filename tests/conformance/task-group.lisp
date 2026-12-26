@@ -235,6 +235,37 @@
           (%close-fd read-fd)
           (%close-fd write-fd)))))
 
+;;; A worker thread blocked in a call registers its own way out (#53): the
+;;; loop's cancel runs it on the loop's thread and the worker goes on.
+
+(deftest on-cancel-from-a-worker-thread
+  (let* ((token (make-cancel-token))
+         (registered (stack-concurrency:make-semaphore :count 0))
+         (blocked (stack-concurrency:make-semaphore :count 0))
+         (ran-on '())
+         (worker (stack-concurrency:make-thread
+                  (lambda ()
+                    (let ((dropped (on-cancel token (lambda (r)
+                                                      (declare (ignore r))
+                                                      (push :dropped ran-on)))))
+                      (on-cancel token (lambda (r)
+                                         (declare (ignore r))
+                                         (push (stack-concurrency:current-thread) ran-on)
+                                         (stack-concurrency:signal-semaphore blocked)))
+                      (remove-on-cancel token dropped)
+                      (stack-concurrency:signal-semaphore registered)
+                      (and (stack-concurrency:wait-on-semaphore blocked :timeout 10)
+                           (handler-case (check-cancel token)
+                             (event-canceled () :canceled)))))
+                  :name "on-cancel worker")))
+    (stack-concurrency:wait-on-semaphore registered :timeout 10)
+    (with-fixtures ((backend test-backend) (loop test-loop))
+      (defer backend loop (lambda () (request-cancel token)))
+      (run backend loop))
+    (ok (eq :canceled (stack-concurrency:join-thread worker)))
+    (ok (equal (list (stack-concurrency:current-thread)) ran-on)
+        "once, on the thread that ran the loop")))
+
 ;;; A token canceled from another thread through WAKE-CALL.
 
 #+sbcl
