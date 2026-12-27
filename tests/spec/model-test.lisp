@@ -100,8 +100,8 @@
             (format nil "TASK-GROUP follows ~D traces" (length (spec:result-traces result)))))))
 
 (deftest every-state
-  (if (not (and (spec-backend-quint:quint-available-p) (spec-backend-quint:java-available-p)))
-      (skip "needs quint and Java")
+  (if (not (spec-backend-quint:verify-available-p))
+      (skip "needs quint and Java, and is not for Windows")
       (ok (eq :ok (spec:result-status (spec:verify 'task-group-spec :invariants :all :checker :tlc)))
           "TLC: every invariant holds in every reachable state")))
 
