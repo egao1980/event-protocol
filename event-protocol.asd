@@ -87,7 +87,7 @@
 
 (defsystem "event-protocol/spec/tests"
   :depends-on ("event-protocol/spec" "event-protocol/promises"
-               (:version "spec-backend-quint" "0.2.2") "process-backend-uiop" "json-backend-jzon"
+               (:version "spec-backend-quint" "0.3.0") "process-backend-uiop" "json-backend-jzon"
                (:version "rove" "0.15.1"))
   :pathname "tests/spec"
   :serial t
