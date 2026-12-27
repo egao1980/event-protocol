@@ -80,7 +80,7 @@ module TaskGroup {
     i.in(children.keys()),
     (children.get(i) == Started),
     {
-      val cs = children.set(i, Settled)
+      val cs = children.put(i, Settled)
       if (anyPending(cs)) all {
         children' = cs,
         outcome' = outcome,
@@ -99,7 +99,7 @@ module TaskGroup {
     i.in(children.keys()),
     (children.get(i) == Started),
     {
-      val cs = children.set(i, Failed)
+      val cs = children.put(i, Failed)
       if (anyPending(cs)) all {
         children' = cs,
         queue' = (if (hasTick(queue, Abort)) queue else queue.append(Abort)),
@@ -118,7 +118,7 @@ module TaskGroup {
     i.in(children.keys()),
     isPending(children.get(i)),
     {
-      val cs = children.set(i, Canceled)
+      val cs = children.put(i, Canceled)
       if ((body or anyPending(cs))) all {
         children' = cs,
         outcome' = outcome,
