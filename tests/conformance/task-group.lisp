@@ -277,7 +277,7 @@
             (stack-concurrency:make-thread
              (lambda ()
                (sleep (* 2 +short+))
-               (backend-wake-call backend loop (lambda () (request-cancel parent))))
+               (wake-call backend loop (lambda () (request-cancel parent))))
              :name "tg-cancel"))
       (ok (signals (with-task-group (g :token parent :timeout 5)
                      (spawn-task g (lambda (token) (sleep-promise *event-loop* +long+ :token token))))

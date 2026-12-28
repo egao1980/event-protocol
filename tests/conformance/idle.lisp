@@ -12,7 +12,7 @@ took."
          (net (stack-concurrency:make-thread
                (lambda ()
                  (unless (stack-concurrency:wait-on-semaphore returned :timeout limit)
-                   (backend-wake-call backend loop (lambda () (stop backend loop)))))
+                   (wake-call backend loop (lambda () (stop backend loop)))))
                :name "default-run safety net"))
          (t0 (%now)))
     (run backend loop)
@@ -24,12 +24,17 @@ took."
   (let ((seen '()))
     (with-fixtures ((backend test-backend) (loop test-loop))
       (with-event-backend (backend)
-        (backend-wake-call backend loop
+        (wake-call backend loop
                            (lambda ()
                              (push :first seen)
-                             (backend-wake-call backend loop (lambda () (push :second seen)))))
+                             (wake-call backend loop (lambda () (push :second seen)))))
         (%run-default backend loop)))
     (ok (equal '(:second :first) seen) "also one queued from a wake callback")))
+
+(deftest run-does-not-wait-for-a-canceled-timer
+  (with-fixtures ((backend test-backend) (loop test-loop))
+    (cancel backend (sleep* backend loop 60 :callback (lambda ())))
+    (ok (< (%run-default backend loop :limit 2) 1))))
 
 (deftest run-waits-for-submitted-work
   (let ((seen '()))

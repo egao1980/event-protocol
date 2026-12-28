@@ -23,7 +23,7 @@ not returned by then. Returns the seconds RUN took."
          (net (stack-concurrency:make-thread
                (lambda ()
                  (unless (stack-concurrency:wait-on-semaphore returned :timeout seconds)
-                   (backend-wake-call backend loop (lambda () (stop backend loop)))))
+                   (wake-call backend loop (lambda () (stop backend loop)))))
                :name "stop-before-run safety net"))
          (t0 (%now)))
     (run backend loop :stop-when-idle nil)
@@ -103,8 +103,8 @@ without running them, returns promptly, and a second close is a no-op."
       (with-event-backend (backend)
         (sleep* backend loop 30 :callback (lambda () (push :timer seen)))
         (defer backend loop (lambda () (push :idle seen)))
-        (backend-close-loop backend loop)
-        (backend-close-loop backend loop))
+        (close-event-loop backend loop)
+        (close-event-loop backend loop))
       (ok (< (- (%now) t0) 5))
       (ok (null seen)))))
 

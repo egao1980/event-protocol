@@ -168,9 +168,12 @@
       (funcall (second tasks))
       (ok (not (submitted-work-p loop)) "both done, also the one that was thrown out of"))))
 
-(deftest close-event-loop-default-noop
-  "A backend with nothing native to release inherits a no-op CLOSE-EVENT-LOOP."
+(deftest close-event-loop-with-nothing-native
+  "A backend with nothing native to release inherits CLOSE-EVENT-LOOP."
   (let* ((backend (make-instance 'null-backend))
          (loop (make-event-loop backend)))
-    (ok (null (close-event-loop backend loop)))
-    (ok (null (close-event-loop backend loop)))))
+    (ok (not (event-loop-closed-p loop)))
+    (ok (eq loop (close-event-loop backend loop)))
+    (ok (eq loop (close-event-loop backend loop)) "twice")
+    (ok (event-loop-closed-p loop))
+    (ok (signals (submit backend loop #'list :executor #'funcall) 'event-loop-error))))

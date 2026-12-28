@@ -83,6 +83,6 @@ callback runs after the ones already queued."
     (with-fixtures ((backend test-backend) (loop test-loop))
       (with-event-backend (backend)
         (sleep* backend loop 0.1 :callback (lambda ()))
-        (backend-wake-call backend loop (lambda () (push :woken seen)))
+        (wake-call backend loop (lambda () (push :woken seen)))
         (run backend loop :stop-when-idle t)))
     (ok (equal seen '(:woken)))))

@@ -1,15 +1,16 @@
 (defsystem "event-protocol"
-  :version "0.10.0"
+  :version "0.11.0"
   :description "Tiny CLOS event-loop protocol for cl-stack (generics + conditions)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "atomic-protocol" "0.2.0"))
+  :depends-on ((:version "atomic-protocol" "0.2.0") (:version "concurrency-protocol" "0.1.0"))
 
   :serial t
   :pathname "src"
   :components ((:file "package")
                (:file "conditions")
                (:file "protocol")
+               (:file "loop")
                (:file "cancel-token"))
   :in-order-to ((test-op (test-op "event-protocol/tests" "event-protocol/promises/tests"
                                   "event-protocol/spec/tests")))
@@ -44,6 +45,8 @@
                (:file "submit")
                (:file "idle")
                (:file "libuv-loop")
+               (:file "callbacks")
+               (:file "close-stop")
                (:file "task-group")
                (:static-file "gold/task-group-gold.sexp")
                (:static-file "gold/gen_task_group_gold.py")))

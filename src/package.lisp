@@ -6,6 +6,7 @@
    #:event-backend-p
    #:event-loop
    #:event-loop-p
+   #:event-loop-closed-p
    #:event-handle
    #:event-handle-p
    #:event-handle-canceled-p
@@ -33,6 +34,19 @@
    #:wake-call
    #:submit
    #:submitted-work-p
+   ;; for backends (loop.lisp): the hooks they give
+   #:signal-event-loop
+   #:break-event-loop
+   #:cancel-event-handles
+   #:release-event-loop
+   ;; and what they use
+   #:check-event-loop-open
+   #:with-open-event-loop
+   #:with-event-loop-run
+   #:event-loop-thread-p
+   #:event-loop-work-pending-p
+   #:run-wake-calls
+   #:call-event-callback
    ;; cancel tokens
    #:cancel-token
    #:cancel-token-p
