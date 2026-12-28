@@ -11,9 +11,31 @@
 (defclass event-loop ()
   ((backend :initarg :backend :reader event-loop-backend :type event-backend)
    ;; SUBMIT tasks not finished yet (#54), see SUBMITTED-WORK-P.
-   (submitted :initform (stack-atomic:make-atomic-integer) :reader %submitted)))
+   (submitted :initform (stack-atomic:make-atomic-integer) :reader %submitted)
+   (wake-queue :initform (stack-atomic:make-atomic-reference :value '()) :reader %wake-queue)
+   ;; #61: STATE-LOCK guards STATE, RUNNER and each native wake. Whoever finds a
+   ;; closing loop without a runner releases it: RUN when it leaves, else the
+   ;; close. Other closes wait for CLOSED-CV.
+   (state-lock :initform (stack-concurrency:make-lock :name "event-loop state")
+               :reader %state-lock)
+   (closed-cv :initform (stack-concurrency:make-condition-variable :name "event-loop closed")
+              :reader %closed-cv)
+   (state :initform :open :accessor %state :type (member :open :closing :closed))
+   (runner :initform nil :accessor %runner :documentation "The thread in RUN, or NIL.")
+   (escaped :initform nil :accessor %escaped
+            :documentation "The condition a callback left for RUN to signal.")))
 
 (defun event-loop-p (x) (typep x 'event-loop))
+
+(defun event-loop-closed-p (loop)
+  "True from the moment CLOSE-EVENT-LOOP is called on LOOP. Any thread."
+  (not (eq :open (%state loop))))
+
+(defun check-event-loop-open (loop)
+  "LOOP, or an EVENT-LOOP-ERROR when it is closed."
+  (when (event-loop-closed-p loop)
+    (error 'event-loop-error :loop loop :message "event loop is closed"))
+  loop)
 
 (defun submitted-work-p (loop)
   "True while a SUBMIT task of LOOP has not finished. For the idle check of a
@@ -60,20 +82,29 @@ specializes SUBMIT to supply an executor calls the next method."
   (:documentation "Create a new EVENT-LOOP for BACKEND."))
 
 (defgeneric close-event-loop (backend loop)
-  (:documentation "Release LOOP's native resources (descriptor, wake handle, submit
-threads) once RUN has returned. Handles still pending on LOOP are canceled
-without running their callbacks. Idempotent. After it, LOOP takes no more work.
+  (:documentation "Close LOOP and release its native resources (descriptor, wake
+handle, submit threads). Handles still pending on LOOP are canceled without
+running their callbacks. Idempotent. From its start on, LOOP takes no more work.
+
+Any thread may call it, at any time:
+
+- LOOP is not in RUN: it is released before this returns.
+- LOOP is in RUN on another thread: that RUN returns after its current callback
+  and releases LOOP. This waits for it.
+- In a callback of LOOP: this returns at once, no other callback runs, and RUN
+  releases LOOP when it returns.
+
+It does not wait for a SUBMIT thunk that is still running; its result is dropped.
 
 A caller that made LOOP with MAKE-EVENT-LOOP owns it and must close it:
 an unclosed libuv loop keeps its kqueue/epoll descriptor for the life of the
-process.")
-  (:method ((backend event-backend) loop)
-    (declare (ignore loop))
-    nil))
+process."))
 
 (defgeneric run (backend loop &key stop-when-idle)
   (:documentation "Enter the event loop until STOP or, with STOP-WHEN-IDLE (the
-default), until LOOP is idle. With :STOP-WHEN-IDLE NIL only STOP ends it.
+default), until LOOP is idle. With :STOP-WHEN-IDLE NIL only STOP or
+CLOSE-EVENT-LOOP ends it. One thread at a time: EVENT-LOOP-ERROR when LOOP is in
+RUN on another thread, or closed.
 
 LOOP is idle when nothing is left that can call back on it. These are work:
 
@@ -90,10 +121,16 @@ STOP: it does not wait for outstanding work. A thunk still running then runs
 on, and its callback stays queued for the next RUN of LOOP; CLOSE-EVENT-LOOP
 drops it.
 
-The conformance tests in idle.lisp check this."))
+An ERROR in a callback is a warning and LOOP goes on. Any other
+SERIOUS-CONDITION a callback does not handle stops LOOP and is signalled by RUN;
+LOOP can RUN again.
+
+The conformance tests in idle.lisp and callbacks.lisp check this."))
 
 (defgeneric stop (backend loop)
-  (:documentation "Request loop exit after the current callback.
+  (:documentation "Request loop exit after the current callback. Any thread may call
+it; from another thread it wakes a blocked LOOP. EVENT-LOOP-ERROR when LOOP is
+closed, except in a callback of LOOP.
 
 On a LOOP that is not running, the stop is kept: the next RUN returns at once,
 without waiting for work, and uses the stop up, so the RUN after it runs
@@ -155,10 +192,8 @@ re-register-io on the same FD races with async close (libuv UV_EEXIST).")
     (%unsupported backend 'update-io)))
 
 (defgeneric wake (backend loop)
-  (:documentation "Wake LOOP from another thread so deferred work can run.")
-  (:method ((backend event-backend) loop)
-    (declare (ignore loop))
-    (%unsupported backend 'wake)))
+  (:documentation "Wake LOOP from another thread so deferred work can run.
+EVENT-LOOP-ERROR when LOOP is closed."))
 
 (defgeneric wake-call (backend loop function)
   (:documentation "Enqueue FUNCTION on LOOP and wake it (thread-safe).
@@ -167,10 +202,7 @@ asyncio call_soon_threadsafe. FUNCTION runs on the loop thread.
 Signals EVENT-LOOP-ERROR when LOOP is closed, and only when FUNCTION was not
 queued: a caller that sees the error knows FUNCTION will not run. A normal
 return means it was queued. It may have run by then, and LOOP may even be
-closed. A queued FUNCTION that has not run when LOOP is closed is dropped.")
-  (:method ((backend event-backend) loop function)
-    (declare (ignore loop function))
-    (%unsupported backend 'wake-call)))
+closed. A queued FUNCTION that has not run when LOOP is closed is dropped."))
 
 (defun %finish-submitted (backend loop)
   "A task of LOOP is done. The last one wakes LOOP: a default RUN may be idle now."
@@ -213,24 +245,31 @@ RUN, SUBMITTED-WORK-P), so EXECUTOR must run every task it takes. One that
 signals before the task started has refused it, and nothing is waited for.
 
 An error in THUNK goes to ERROR-CALLBACK; without one it is a warning on the
-thread that ran THUNK. Either way the task has finished.")
+thread that ran THUNK. Either way the task has finished.
+
+On a closed LOOP it signals EVENT-LOOP-ERROR before EXECUTOR is called. When LOOP
+is closed while THUNK runs, its value or error is dropped without a warning.")
   (:method ((backend event-backend) loop thunk &key callback error-callback executor)
     (check-type thunk function)
     (when callback (check-type callback function))
     (when error-callback (check-type error-callback function))
+    (check-event-loop-open loop)
     (unless executor
       (%unsupported backend 'submit loop))
     (check-type executor function)
-    (%hop-off backend loop executor
-              (lambda ()
-                (handler-case
-                    (let ((value (funcall thunk)))
-                      (when callback
-                        (wake-call backend loop (lambda () (funcall callback value)))))
-                  (error (e)
-                    (if error-callback
-                        (wake-call backend loop (lambda () (funcall error-callback e)))
-                        (warn "event-protocol submit: unhandled error: ~A" e))))))
+    (flet ((hop-back (function value)
+             (handler-case (wake-call backend loop (lambda () (funcall function value)))
+               (event-loop-error (e)
+                 (unless (event-loop-closed-p loop) (error e))))))
+      (%hop-off backend loop executor
+                (lambda ()
+                  (handler-case
+                      (let ((value (funcall thunk)))
+                        (when callback (hop-back callback value)))
+                    (error (e)
+                      (cond ((event-loop-closed-p loop))
+                            (error-callback (hop-back error-callback e))
+                            (t (warn "event-protocol submit: unhandled error: ~A" e))))))))
     (values)))
 
 (defmethod make-event-loop :around ((backend event-backend) &key)

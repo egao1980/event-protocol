@@ -126,7 +126,7 @@ Java `StructuredTaskScope`, Node `AbortController` are the models.
 ;; first failure cancels the other children, then signals TASK-GROUP-ERROR
 ```
 
-- Core (`event-protocol`, needs only atomic-protocol): `cancel-token`, `make-cancel-token`,
+- Core (`event-protocol`, needs only atomic-protocol and concurrency-protocol): `cancel-token`, `make-cancel-token`,
   `request-cancel`, `on-cancel`, `remove-on-cancel`, `check-cancel`,
   `cancel-after`, `close-cancel-token`, condition `event-timeout` (an
   `event-canceled`).
@@ -201,8 +201,27 @@ Conformance suite: ASDF system `event-protocol/conformance` (0.5.0: needs
 `event-protocol/conformance:*test-backend-maker*` from a backend test system).
 Provenance: [`tests/conformance/PROVENANCE.md`](tests/conformance/PROVENANCE.md).
 
-`stop` on a loop that is not running is kept (0.7.3): the next `run` returns at
-once and uses it up, as libuv's `uv_stop`. Conformance test `stop-before-run`.
+## Which thread may do what
+
+0.11.0, [#61](https://github.com/egao1980/event-protocol/issues/61):
+
+| Call | From another thread | On a loop that is not running | On a closed loop |
+|------|---------------------|-------------------------------|------------------|
+| `run` | `event-loop-error` while the loop is in `run` | runs it | `event-loop-error` |
+| `stop` | wakes the loop, `run` returns | kept: the next `run` returns at once and uses it up | `event-loop-error` |
+| `wake`, `wake-call`, `submit` | yes | kept for the next `run` | `event-loop-error` |
+| `close-event-loop` | that `run` returns and frees the loop; the close waits for it | frees it | nothing |
+| the rest (`defer`, `sleep*`, `cancel`, `register-io`, `update-io`) | no, use `wake-call` | yes | `event-loop-error` when they schedule |
+
+- `close-event-loop` in a callback of the loop returns at once. No other callback
+  runs, and `run` frees the loop when it returns. `(event-loop-closed-p loop)` is
+  true from the start of the close.
+- It does not wait for a `submit` thunk that is still running. The late result is
+  dropped without a warning.
+- An error in a callback is a warning and the loop goes on. Any other serious
+  condition stops the loop, `run` signals it, and the loop can `run` again.
+
+Conformance tests: `tests/conformance/close-stop.lisp`, `callbacks.lisp`, `submit.lisp`.
 
 ## When a default `run` returns
 
@@ -219,10 +238,10 @@ is idle. These are work (0.9.0,
 A `submit` thunk that never returns keeps a default `run` going, and so does an
 `:executor` that drops a task it took. The way out is `stop`: it does not wait
 for outstanding work, and a callback that comes later is kept for the next
-`run`. With `:stop-when-idle nil` only `stop` ends `run`.
+`run`. With `:stop-when-idle nil` only `stop` or a close ends `run`.
 
 `submit`'s default method does the counting; a backend asks
-`(submitted-work-p loop)` in its idle check, before it looks at its wake queue.
+`(event-loop-work-pending-p loop)` in its idle check.
 Conformance tests: `tests/conformance/idle.lisp`.
 
 ## When `wake-call` signals
@@ -231,14 +250,16 @@ Conformance tests: `tests/conformance/idle.lisp`.
 the function was not queued (0.9.1,
 [#56](https://github.com/egao1980/event-protocol/issues/56)). A normal return
 means it was queued: it may have run by then, and the loop may even be closed.
-A queued function that has not run when the loop is closed is dropped. A backend
-therefore checks the loop, queues and wakes under one lock that closing takes too.
+A queued function that has not run when the loop is closed is dropped.
 Conformance tests: `tests/conformance/wake-thread.lisp`.
 
 ## Adding backend C later
 
 1. New repo `event-backend-<name>` depending on `event-protocol` (+ natives/overlays as needed).
-2. Implement the generics on an `event-backend` subclass (`run` / `defer` / `sleep*` / `cancel` / `register-io` / `wake` / `wake-call`). `submit` default method is hop-back only (`:executor` a function of one thunk). The default hop-off runner is a backend choice — typically a per-loop [`cl-stack-executors`](https://github.com/egao1980/cl-stack-executors) thread pool. It also counts the task: call the next method, and check `submitted-work-p` in `run`. Do not put a pool in this repo; do not specialize libuv onto `uv_queue_work` for blocking I/O.
+2. Subclass `event-backend` and `event-loop`. Implement `make-event-loop`, `run`, `defer`, `sleep*`, `cancel`, `register-io`, `update-io`, and four hooks: `signal-event-loop` (wake the native loop from any thread), `break-event-loop` (leave it), `cancel-event-handles`, `release-event-loop`. `stop`, `wake`, `wake-call` and `close-event-loop` are inherited (`src/loop.lisp`, 0.11.0).
+   - `run`: its body goes in `(with-event-loop-run (backend loop) …)`. The native wake callback calls `(run-wake-calls loop)`. User code runs through `(call-event-callback loop kind function …)`, so no condition unwinds through C.
+   - A batch of callbacks stops at `(event-loop-closed-p loop)`. What schedules starts with `(check-event-loop-open loop)`.
+   - `submit`: the default method is hop-back only (`:executor` a function of one thunk) and counts the task. The default hop-off runner is a backend choice, typically a per-loop [`cl-stack-executors`](https://github.com/egao1980/cl-stack-executors) thread pool made inside `(with-open-event-loop (loop) …)`. Do not put a pool in this repo; do not specialize libuv onto `uv_queue_work` for blocking I/O.
 3. Test system sets `event-protocol/conformance:*test-backend-maker*` to a zero-arg thunk that returns a fresh backend, then `(asdf:test-system …)` / `rove:run` of `event-protocol/conformance`.
 4. CI: pull `event-protocol` from `ghcr.io/egao1980/cl-systems` via cl-repo (OCI includes `event-protocol/conformance`). Install natives / overlays, run conformance. Optional OCI publish via cl-repository reusable workflow (`native-<os>-<arch>` artifacts; nested `lib/` + `grovel/` when shipping `cffi-grovel-output`).
 5. Document the system in the cl-stack event brief; do **not** add a plugin registry.

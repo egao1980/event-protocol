@@ -9,9 +9,9 @@
     (with-fixtures ((backend test-backend) (loop test-loop))
       (with-event-backend (backend)
         (sleep* backend loop 0.15 :callback (lambda ()))
-        (backend-wake-call backend loop (lambda () (push :a seen)))
-        (backend-wake-call backend loop (lambda () (push :b seen)))
-        (backend-wake-call backend loop (lambda () (push :c seen)))
+        (wake-call backend loop (lambda () (push :a seen)))
+        (wake-call backend loop (lambda () (push :b seen)))
+        (wake-call backend loop (lambda () (push :c seen)))
         (run backend loop :stop-when-idle t)))
     (ok (null (set-exclusive-or seen '(:a :b :c))))
     (ok (= 3 (length seen)))))
@@ -28,7 +28,7 @@
                         (lambda ()
                           (stack-concurrency:wait-on-semaphore running)
                           (handler-case
-                              (backend-wake-call backend loop
+                              (wake-call backend loop
                                                  (lambda ()
                                                    (incf ran)
                                                    (setf done t)
@@ -39,13 +39,13 @@
           ;; function before the caller has left WAKE-CALL.
           (labels ((tick ()
                      (unless done
-                       (backend-wake-call backend loop #'tick))))
-            (backend-wake-call backend loop
+                       (wake-call backend loop #'tick))))
+            (wake-call backend loop
                                (lambda ()
                                  (stack-concurrency:signal-semaphore running)
                                  (tick)))
             (run backend loop :stop-when-idle nil))
-          (backend-close-loop backend loop)
+          (close-event-loop backend loop)
           (stack-concurrency:join-thread caller))))
     (ok (= ran rounds))
     (ok (zerop signaled)
@@ -55,10 +55,35 @@
 (deftest wake-call-on-a-closed-loop-signals
   (with-fixtures ((backend test-backend) (loop test-loop))
     (let ((ran nil))
-      (backend-close-loop backend loop)
-      (ok (signals (backend-wake-call backend loop (lambda () (setf ran t)))
+      (close-event-loop backend loop)
+      (ok (signals (wake-call backend loop (lambda () (setf ran t)))
                    'event-loop-error))
       (ng ran))))
+
+;;; The wake queue was a plain PUSH / SHIFTF off SBCL, so a push from one thread
+;;; could overwrite another one.
+(deftest wake-calls-from-many-threads-all-run
+  (with-fixtures ((backend test-backend) (loop test-loop))
+    (let ((threads 4)
+          (per 5000)
+          (ran 0))                      ; loop thread only
+      (defer backend loop
+        (lambda ()
+          (let ((wakers (loop repeat threads
+                              collect (%in-thread "waker"
+                                                  (lambda ()
+                                                    (dotimes (k per)
+                                                      (wake-call backend loop
+                                                                 (lambda () (incf ran)))))))))
+            ;; The stop is queued after every waker is done, so whatever they
+            ;; queued runs first.
+            (%in-thread "stopper"
+                        (lambda ()
+                          (mapc #'stack-concurrency:join-thread wakers)
+                          (stop backend loop))))))
+      (run backend loop :stop-when-idle nil)
+      (ok (= ran (* threads per))
+          (format nil "~D of ~D wake callbacks ran" ran (* threads per))))))
 
 #+sbcl
 #+sbcl
@@ -77,7 +102,7 @@
         (stack-concurrency:make-thread
          (lambda ()
            (stack-concurrency:wait-on-semaphore ready)
-           (backend-wake-call backend loop
+           (wake-call backend loop
                               (lambda ()
                                 (push :from-thread seen)
                                 (stop backend loop))))
